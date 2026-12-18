@@ -10,6 +10,7 @@ import time
 
 import streamlit as st
 from odds_radar.core import API, BOOKMAKERS, BUD, Store, ProviderError, now, parse_time
+from odds_radar.watch import WatchManager
 
 PILOT_DAILY_LIMIT = 36
 DEFAULT_DB = Path("data") / "odds_radar.sqlite3"
@@ -59,9 +60,12 @@ def authorized():
         return False
     if st.button("Kijelentkezés",key="radar_logout"):
         st.session_state.pop("radar_auth",None)
-        st.session_state.pop("radar_monitor",None)
         st.rerun()
     return True
+
+@st.cache_resource
+def server_watch(db_path):
+    return WatchManager(Store(db_path))
 
 def league_discovery(api):
     leagues=api.league_list()
@@ -95,10 +99,13 @@ def run():
     if not key:
         st.warning("Az ODDS_API_KEY hiányzik a szerver Secrets beállításából.")
         return
-    store=Store(os.getenv("ODDS_RADAR_DB_PATH",str(DEFAULT_DB)))
+    db_path=os.getenv("ODDS_RADAR_DB_PATH",str(DEFAULT_DB))
+    worker=server_watch(db_path)
+    store=worker.store
     api=API(key,store,BOOKMAKERS,PILOT_DAILY_LIMIT)
+    worker.configure(api)
     st.success("API-kulcs be van állítva. Érvényességét a lekérdezés ellenőrzi.")
-    st.caption("Az éles próba egy kiválasztott meccset figyel. A gyűjtés csak az aktív oldalon működik; a háttérszerver külön telepítendő. Nincs fogadásindítás.")
+    st.caption("A szerveroldali figyelés a telefon lezárásától és kijelentkezéstől független, amíg a Streamlit szerver fut. A szolgáltató alvása/újraindítása megszakíthatja; 24/7 működés nem garantált.")
     if st.button("Mai mérkőzések betöltése",type="primary",key="radar_discover"):
         try:
             count,errors=league_discovery(api)
@@ -111,27 +118,56 @@ def run():
     data=store.dashboard(day)
     upcoming=[e for e in data["events"] if parse_time(e["kickoff"])>now()]
     st.metric("Mai hátralévő meccsek",len(upcoming))
-    if not upcoming:
+    persisted=worker.state.get()
+    available=[e for e in data["events"] if parse_time(e["kickoff"])>now() or e["series"] or
+               (persisted and persisted["event_id"]==e["id"])]
+    if not available:
+        if persisted:
+            st.caption("Utolsó figyelés: "+persisted["status"])
         st.info("A napi lista betöltésével indulhat a próba.")
         return
-    league_names=sorted({e["league"] for e in upcoming})
+    league_names=sorted({e["league"] for e in available})
     league=st.selectbox("Bajnokság",["Összes"]+league_names,key="radar_league")
-    matches=[e for e in upcoming if league=="Összes" or e["league"]==league]
-    labels={e["id"]:f"{local_time(e['kickoff'])[:5]} · {e['home']} – {e['away']} · {e['league']}" for e in matches}
-    chosen=st.selectbox("Mérkőzés",list(labels),format_func=labels.get,key="radar_match")
+    matches=[e for e in available if league=="Összes" or e["league"]==league]
+    labels={e["id"]:f"{local_time(e['kickoff'])[:5]} · {e['home']} – {e['away']} · {e['league']}"
+            + (" · rögzített előzmények" if parse_time(e["kickoff"])<=now() else "") for e in matches}
+    ids=list(labels)
+    preferred=persisted["event_id"] if persisted and persisted["event_id"] in ids else ids[0]
+    chosen=st.selectbox("Mérkőzés",ids,index=ids.index(preferred),format_func=labels.get,key="radar_match")
     selected=next(e for e in matches if e["id"]==chosen)
-    interval_minutes=st.selectbox("Figyelési időköz", [5,10,15],index=2,
+    intervals=[5,10,15]
+    default_interval=(persisted["interval"]//60 if persisted and persisted["event_id"]==chosen else 15)
+    interval_minutes=st.selectbox("Figyelési időköz",intervals,index=intervals.index(default_interval),
                                    format_func=lambda m:f"{m} perc",key="radar_interval")
-    # Explicit selection: switching event stops any existing monitor and requests fresh opt-in.
-    if st.session_state.get("radar_watch_event")!=chosen:
-        st.session_state["radar_watch_event"]=chosen
-        st.session_state["radar_monitor"]=False
-    monitor=st.checkbox("Automatikus figyelés, amíg ez az oldal nyitva van",key="radar_monitor")
-    st.caption(f"Egy teljes lekérdezés legfeljebb 3 kredit; a próba napi saját plafonja {PILOT_DAILY_LIMIT}. Ha a keret elfogy, nem kér új oddsot.")
-
-    @st.fragment(run_every=f"{interval_minutes}m" if monitor else None)
+    st.caption(f"Egy teljes lekérdezés legfeljebb 3 kredit; a próba napi saját plafonja {PILOT_DAILY_LIMIT}. Ha a keret elfogy, automatikusan leáll.")
+    @st.fragment(run_every=15)
     def live_panel():
+        job=worker.state.get()
+        if job:
+            tracked=worker.state.event(job["event_id"])
+            name=(tracked["home"]+" – "+tracked["away"]) if tracked else job["event_id"]
+            if job["enabled"]:
+                st.success(f"Szerveroldali figyelés: {name} · {job['interval']//60} perc")
+                st.caption(f"{job['status']} · Munkafolyamat utolsó jelzése: {local_time(job['heartbeat'])}")
+                if (now()-parse_time(job["heartbeat"])).total_seconds()>60:
+                    st.warning("A háttérfolyamat jelzése régi; a szerver szünetelhetett.")
+                if job["last_capture"]:
+                    st.caption(f"Utolsó adatgyűjtés: {local_time(job['last_capture'])}")
+                if st.button("Figyelés leállítása",key="radar_stop_watch"):
+                    worker.stop(job["token"])
+                    st.rerun()
+            else:
+                st.info(f"Utolsó figyelés: {name} · {job['status']}")
+        active=bool(job and job["enabled"])
         minutes=(parse_time(selected["kickoff"])-now()).total_seconds()/60
+        if not active and st.button("Szerveroldali figyelés indítása",type="primary",key="radar_start_watch",disabled=minutes<=0):
+            try:
+                worker.start(chosen,interval_minutes*60)
+                st.rerun()
+            except ValueError as exc:
+                st.warning(str(exc))
+        if active and job["event_id"]!=chosen:
+            st.caption("Másik meccs figyelése fut. Új indításhoz először állítsd le.")
         day_now=now().astimezone(BUD).date().isoformat()
         left=store.setting("remaining","–")
         a,b=st.columns(2)
@@ -141,7 +177,7 @@ def run():
         click=st.button("Oddsok frissítése (max. 3 kredit)",key="radar_snapshot",disabled=not (0<minutes<=60))
         if not (0<minutes<=60):
             st.info("Még nincs az utolsó órában, vagy már elkezdődött. Nincs oddslekérés.")
-        elif click or monitor:
+        elif click:
             try:
                 result,rows=api.pilot_snapshot(selected,interval_minutes*60)
                 if result=="ok":
@@ -167,7 +203,7 @@ def run():
         rows=[{
             "Iroda":s["book_title"],"Piac":s["market"],"Kimenetel":s["outcome"],
             "Első":s["first"],"Utolsó":s["last"],
-            "Változás %":round(s["change"],2) if s["change"] is not None else None,
+            "Változás":f"{s['change']:+.2f}%" if s["change"] is not None else "—",
             "Visszafordulás":"Igen" if s["reversal"] else "",
             "Rögzítve":local_time(s["captured"]),"Forrás ideje":local_time(s["source_time"])
         } for s in series]
