@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="hu">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Football Value AI · Odds Radar</title>
+<style>
+:root{color-scheme:dark;--bg:#0b141a;--panel:#13232d;--line:#29404c;--text:#e8f0f3;--muted:#91a9b5;--green:#73e0ad;--orange:#ffd19a;--red:#ffa5a1}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,sans-serif}
+main{max-width:1080px;margin:auto;padding:22px 18px 70px}header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:24px}
+.brand{font-size:11px;letter-spacing:.13em;color:var(--green);font-weight:750}h1{font-size:32px;letter-spacing:-.04em;margin:4px 0 0;line-height:1.15}p{margin:0}small,.muted{color:var(--muted)}
+.mode{background:#243637;border:1px solid #42665e;border-radius:10px;padding:7px 10px;font-size:12px;color:var(--green);text-align:center;max-width:190px}
+.mode.demo{color:var(--orange);border-color:#725238;background:#36291c}
+.summary{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:16px}
+.stat,.panel,.match{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+.stat span{font-size:12px;color:var(--muted)}.stat strong{display:block;font-size:22px;margin-top:3px}
+.state{padding:10px 12px;border-left:3px solid var(--green);margin-bottom:20px;background:#10252a;color:#c5d5d9;border-radius:5px;font-size:13px}
+.filters{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:18px}
+label{color:var(--muted);font-size:12px;display:block}input,select,button{width:100%;margin-top:5px;border:1px solid var(--line);background:#102029;color:var(--text);border-radius:9px;padding:10px;font:inherit;min-height:44px}
+button{cursor:pointer;background:#204139;color:var(--green);font-weight:700}
+.match{margin-bottom:12px;padding:16px}
+.matchhead{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.league{color:var(--muted);font-size:12px}.teams{font-size:19px;font-weight:720;letter-spacing:-.01em;margin:5px 0}.time{font-size:13px;color:var(--muted);text-align:right;white-space:nowrap}.time b{display:block;color:var(--text);font-size:17px}
+.status{color:var(--green);font-size:12px}.empty{color:var(--muted);font-size:13px;margin-top:10px}
+.series{display:block;padding:0;margin-top:12px;border-top:1px solid var(--line)}
+.line{display:grid;grid-template-columns:minmax(0,1.3fr) .9fr .7fr;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);cursor:pointer}
+.line:last-child{border-bottom:0}.line button{all:unset;display:contents;cursor:pointer}.line:focus-within{outline:2px solid #73e0ad}
+.book{font-weight:650;font-size:13px}.desc{font-size:12px;color:var(--muted)}
+.odds{font-variant-numeric:tabular-nums;font-weight:750;font-size:15px;white-space:nowrap;text-align:right}.change{font-weight:750;font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;font-size:13px}
+.down{color:var(--green)}.up{color:var(--red)}.flat{color:var(--muted)}.flag{display:inline-block;background:#403322;color:var(--orange);padding:2px 6px;border-radius:4px;font-size:10px;margin-left:4px}
+.detail{margin:10px 0;background:#0c1a22;border-radius:9px;padding:12px;display:none}.detail.open{display:block}
+canvas{width:100%;height:145px;display:block}footer{margin-top:20px;color:var(--muted);font-size:12px}
+.summary strong{overflow-wrap:anywhere}
+@media(max-width:600px){main{padding:17px 12px 50px}header{gap:7px}h1{font-size:27px}.mode{font-size:10px;max-width:115px}.stat{padding:11px}.stat strong{font-size:20px}.summary{gap:5px}.filters{grid-template-columns:repeat(2,1fr)}.teams{font-size:17px}.match{padding:12px}.line{gap:5px;grid-template-columns:1.3fr .9fr .6fr}.book{font-size:12px}.odds{font-size:13px}.change{font-size:12px}.desc{font-size:11px}}
+</style>
+</head>
+<body><main>
+<header><div><div class="brand">FOOTBALL VALUE AI</div><h1>Odds Radar</h1><p class="muted">Az utolsó 60 perc piaci mozgásai</p></div><div id="mode" class="mode">Betöltés…</div></header>
+<div class="summary"><div class="stat"><span>Napi mérkőzések</span><strong id="eventcount">—</strong></div><div class="stat"><span>Utolsó órában</span><strong id="activecount">—</strong></div><div class="stat"><span>Figyelt ajánlatok</span><strong id="seriescount">—</strong></div></div>
+<div class="state" id="state" role="status">Betöltés…</div>
+<div class="filters">
+<label>Dátum<input id="day" type="date"></label>
+<label>Bajnokság<select id="league"><option value="">Mind</option></select></label>
+<label>Piac<select id="market"><option value="">Mind</option><option value="1X2">1X2</option><option value="Gól 1.5">1,5 gól</option><option value="Gól 2.5">2,5 gól</option></select></label>
+<label>Fogadóiroda<select id="book"><option value="">Mind</option></select></label>
+<label>Megjelenítés<select id="view"><option value="all">Minden napi meccs</option><option value="active">Kezdés 60 percen belül</option><option value="moves">Legalább 5% mozgás</option><option value="reverse">Visszafordulás</option></select></label>
+<label>Keresés<input id="search" type="search" placeholder="Csapatnév"></label>
+<div><label>&nbsp;</label><button id="refresh">Frissítés</button></div>
+</div>
+<section id="matches" aria-live="polite"></section>
+<footer>Adatközlési idő és saját rögzítési idő külön szerepel. A változás az első megfigyelt árhoz képest értendő, nem nyitó oddshoz és nem sikerességi valószínűség. A hiányzó piacokat nem becsüljük. Automatikus oldalfrissítés: 30 másodperc. Nincs fogadásindítás vagy pénzmozgás.</footer>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let feed=null, expanded=new Set();
+const huDay=new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Budapest",year:"numeric",month:"2-digit",day:"2-digit"});
+const timeFmt=new Intl.DateTimeFormat("hu-HU",{timeZone:"Europe/Budapest",hour:"2-digit",minute:"2-digit",second:"2-digit"});
+$("day").value=huDay.format(new Date());
+function elem(tag,cls,txt){let e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;return e}
+function setOptions(el,values){const prev=el.value;el.replaceChildren(elem("option","","Mind"));el.options[0].value="";for(const v of [...values].sort()){const o=elem("option","",v);o.value=v;el.append(o)}if([...el.options].some(o=>o.value===prev))el.value=prev;}
+function format(t){return t?timeFmt.format(new Date(t)):"nem ismert"}
+function price(v){return v.toFixed(2).replace(".",",")}
+function change(v){return v===null?"—":(v>0?"+":"")+v.toFixed(1).replace(".",",")+"%"}
+function market(s){return s.market.replace("Gól 1.5","1,5 gól").replace("Gól 2.5","2,5 gól")}
+function draw(canvas,history){
+ const dpr=window.devicePixelRatio||1,w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;
+ canvas.width=w*dpr;canvas.height=h*dpr;const ctx=canvas.getContext("2d");ctx.scale(dpr,dpr);
+ const xs=history.map(x=>+new Date(x[0])),ys=history.map(x=>x[1]),min=Math.min(...ys)-.03,max=Math.max(...ys)+.03;
+ const left=42,right=w-15,top=10,bottom=h-26,start=xs[0],end=xs[xs.length-1];
+ const X=x=>left+(right-left)*(end===start?.5:(x-start)/(end-start)),Y=y=>top+(bottom-top)*(max-y)/(max-min);
+ ctx.font="11px system-ui";ctx.fillStyle="#91a9b5";ctx.strokeStyle="#29404c";for(let i=0;i<3;i++){let y=top+(bottom-top)*i/2;ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();ctx.fillText(price(max-(max-min)*i/2),1,y+4)}
+ ctx.fillText(format(history[0][0]).slice(0,5),left,bottom+17);if(history.length>1){let s=format(history.at(-1)[0]).slice(0,5);ctx.fillText(s,right-ctx.measureText(s).width,bottom+17);}
+ ctx.strokeStyle="#73e0ad";ctx.lineWidth=2;ctx.beginPath();xs.forEach((x,i)=>i?ctx.lineTo(X(x),Y(ys[i])):ctx.moveTo(X(x),Y(ys[i])));ctx.stroke();ctx.fillStyle="#73e0ad";for(let i=0;i<xs.length;i++){ctx.beginPath();ctx.arc(X(xs[i]),Y(ys[i]),3,0,Math.PI*2);ctx.fill()}
+}
+function rowFor(e,s){
+ let wrap=elem("div"),line=elem("div","line"),b=elem("div"),n=elem("div","book",s.book_title),d=elem("div","desc",market(s)+" · "+s.outcome);b.append(n,d);
+ let od=elem("div","odds",price(s.first)+" → "+price(s.last)),ch=elem("div","change "+(s.change===null?"flat":s.change<0?"down":s.change>0?"up":"flat"),change(s.change));
+ if(s.reversal)n.append(elem("span","flag","↶"));
+ let key=[e.id,s.book,s.market,s.outcome].join("|"),details=elem("div","detail"),canvas=elem("canvas");
+ details.append(elem("div","desc","Minták: "+s.samples+" · Utolsó rögzítés: "+format(s.captured)),elem("div","desc","Forrás utolsó frissítése: "+format(s.source_time)),canvas);
+ const btn=elem("button");btn.setAttribute("aria-label",s.book_title+" "+market(s)+" "+s.outcome+" grafikon");
+ btn.append(b,od,ch);line.append(btn);wrap.append(line,details);
+ function show(){details.classList.toggle("open",expanded.has(key));btn.setAttribute("aria-expanded",expanded.has(key));if(expanded.has(key))requestAnimationFrame(()=>draw(canvas,s.history));}
+ btn.onclick=()=>{expanded.has(key)?expanded.delete(key):expanded.add(key);show()};show();
+ return wrap;
+}
+function render(){
+ if(!feed)return;const t=Date.parse(feed.now),m=feed.meta||{},events=feed.events;
+ $("mode").textContent=m.mode||"Betöltés";$("mode").classList.toggle("demo",(m.mode||"").startsWith("DEMO"));
+ $("eventcount").textContent=events.length;$("activecount").textContent=events.filter(e=>Date.parse(e.kickoff)>t&&Date.parse(e.kickoff)-t<=3600000).length;$("seriescount").textContent=events.reduce((a,e)=>a+e.series.length,0);
+ let parts=[m.state||"Nincs gyűjtési állapot"];if(m.daily_limit)parts.push("Mai kreditek: "+feed.daily_used+" / "+m.daily_limit);if(m.remaining!==undefined)parts.push("API maradék: "+m.remaining);if(m.discovery_pending)parts.push("Felderítésre váró ligák: "+m.discovery_pending);if(m.heartbeat)parts.push("Utolsó gyűjtési jel: "+format(m.heartbeat));
+ $("state").textContent=parts.join(" · ");
+ let area=$("matches");area.replaceChildren();let visible=0;
+ for(const e of events){
+  let minutes=Math.ceil((Date.parse(e.kickoff)-t)/60000), active=minutes>0&&Date.parse(e.kickoff)-t<=3600000;
+  if($("league").value&&e.league!==$("league").value)continue;
+  if($("view").value==="active"&&!active)continue;
+  if($("search").value&&!((e.home+" "+e.away).toLowerCase().includes($("search").value.trim().toLowerCase())))continue;
+  let series=e.series.filter(s=>(!$("book").value||s.book_title===$("book").value)&&(!$("market").value||s.market.startsWith($("market").value)));
+  if($("view").value==="moves")series=series.filter(s=>s.change!==null&&Math.abs(s.change)>=5);
+  if($("view").value==="reverse")series=series.filter(s=>s.reversal);
+  if(["moves","reverse"].includes($("view").value)&&!series.length)continue;
+  const card=elem("article","match"),head=elem("div","matchhead"),teams=elem("div"),tm=elem("div","time");
+  teams.append(elem("div","league",e.league),elem("div","teams",e.home+" – "+e.away));
+  tm.append(elem("b","",format(e.kickoff).slice(0,5)),elem("div",active?"status":"",minutes<=0?"Elkezdődött":active?minutes+" perc":"Később"));
+  head.append(teams,tm);card.append(head);
+  if(series.length){let list=elem("div","series");series.sort((a,b)=>a.book_title.localeCompare(b.book_title)||a.market.localeCompare(b.market)||a.outcome.localeCompare(b.outcome));for(const s of series)list.append(rowFor(e,s));card.append(list)}
+  else card.append(elem("div","empty",e.series.length?"A szűréshez nincs adat.":active?"Még nincs elérhető vagy rögzített odds.":"Nincs rögzített odds."));
+  area.append(card);visible++;
+ }
+ if(!visible)area.append(elem("div","panel muted","Nincs a kiválasztott szűrőknek megfelelő mérkőzés."));
+}
+async function load(){
+ try{const r=await fetch("/data?day="+encodeURIComponent($("day").value),{cache:"no-store"});if(!r.ok)throw Error();feed=await r.json();setOptions($("league"),new Set(feed.events.map(e=>e.league)));setOptions($("book"),new Set(feed.events.flatMap(e=>e.series.map(s=>s.book_title))));render()}
+ catch(err){$("state").textContent="Az adatlekérdezés sikertelen. Ellenőrizd a futó programot és frissíts.";}
+}
+$("day").onchange=load;for(const id of ["league","market","book","view","search"])$(id).oninput=render;$("refresh").onclick=load;load();setInterval(load,30000);
+</script>
+</body></html>

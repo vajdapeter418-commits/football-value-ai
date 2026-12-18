@@ -1,0 +1,185 @@
+"""Private, quota-bounded Streamlit pilot for the standalone Odds Radar collector."""
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta
+import hashlib
+import hmac
+import os
+from pathlib import Path
+import threading
+import time
+
+import streamlit as st
+from odds_radar.core import API, BOOKMAKERS, BUD, Store, ProviderError, now, parse_time
+
+PILOT_DAILY_LIMIT = 36
+DEFAULT_DB = Path("data") / "odds_radar.sqlite3"
+
+def secret(name):
+    value = os.getenv(name)
+    if value:
+        return value
+    try:
+        return str(st.secrets.get(name, ""))
+    except Exception:
+        return ""
+
+@st.cache_resource
+def login_limiter():
+    return {"lock":threading.Lock(),"failures":[]}
+
+def check_passcode():
+    configured = secret("ODDS_RADAR_PASSCODE")
+    entered = st.session_state.pop("radar_passcode_input","")
+    state = login_limiter()
+    with state["lock"]:
+        t=time.monotonic()
+        state["failures"]=[when for when in state["failures"] if t-when<600]
+        if len(state["failures"])>=5:
+            st.session_state["radar_login_message"]="Túl sok próbálkozás. Várj 10 percet."
+            return
+        if len(configured)>=12 and hmac.compare_digest(entered.encode(),configured.encode()):
+            st.session_state["radar_auth"]=hashlib.sha256(configured.encode()).hexdigest()
+            st.session_state.pop("radar_login_message",None)
+        else:
+            state["failures"].append(t)
+            st.session_state["radar_login_message"]="Hibás hozzáférési kód."
+
+def authorized():
+    configured=secret("ODDS_RADAR_PASSCODE")
+    if len(configured)<12:
+        st.info("A Radar védett. Az alkalmazás tulajdonosa a Streamlit Secrets-ben állítsa be a külön, legalább 12 karakteres ODDS_RADAR_PASSCODE értéket. Az API-kulcsot nem itt kell megadni.")
+        return False
+    expected=hashlib.sha256(configured.encode()).hexdigest()
+    if not hmac.compare_digest(st.session_state.get("radar_auth",""),expected):
+        with st.form("radar_access"):
+            st.text_input("Radar hozzáférési kód",type="password",key="radar_passcode_input")
+            st.form_submit_button("Belépés",on_click=check_passcode)
+        if st.session_state.get("radar_login_message"):
+            st.warning(st.session_state["radar_login_message"])
+        return False
+    if st.button("Kijelentkezés",key="radar_logout"):
+        st.session_state.pop("radar_auth",None)
+        st.session_state.pop("radar_monitor",None)
+        st.rerun()
+    return True
+
+def league_discovery(api):
+    leagues=api.league_list()
+    errors=[]
+    count=0
+    progress=st.progress(0,text="A napi futballkínálat felderítése…")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures={pool.submit(api.discover,league,now()):league for league in leagues}
+        for i,future in enumerate(as_completed(futures)):
+            try:
+                count+=future.result()
+            except (ProviderError,ValueError,TypeError):
+                errors.append(futures[future])
+            progress.progress((i+1)/max(1,len(leagues)),
+                              text=f"Ligák: {i+1}/{len(leagues)}")
+    progress.empty()
+    api.store.meta("league_count",len(leagues))
+    api.store.meta("discovery_error_count",len(errors))
+    return count,errors
+
+def local_time(value):
+    t=parse_time(value)
+    return t.astimezone(BUD).strftime("%H:%M:%S") if t else "Nem ismert"
+
+def run():
+    st.title("⏱️ Odds Radar")
+    st.caption("Utolsó 60 perc · 1X2 · 1,5 és 2,5 gól · csak adatgyűjtés")
+    if not authorized():
+        return
+    key=secret("ODDS_API_KEY")
+    if not key:
+        st.warning("Az ODDS_API_KEY hiányzik a szerver Secrets beállításából.")
+        return
+    store=Store(os.getenv("ODDS_RADAR_DB_PATH",str(DEFAULT_DB)))
+    api=API(key,store,BOOKMAKERS,PILOT_DAILY_LIMIT)
+    st.success("API-kulcs be van állítva. Érvényességét a lekérdezés ellenőrzi.")
+    st.caption("Az éles próba egy kiválasztott meccset figyel. A gyűjtés csak az aktív oldalon működik; a háttérszerver külön telepítendő. Nincs fogadásindítás.")
+    if st.button("Mai mérkőzések betöltése",type="primary",key="radar_discover"):
+        try:
+            count,errors=league_discovery(api)
+            if errors:
+                st.warning(f"{len(errors)} liga adatát nem sikerült elérni; a lista részleges.")
+            st.success(f"Ligák lekérdezve. {count} esemény érkezett a szolgáltatótól (következő nap első órája is).")
+        except ProviderError as exc:
+            st.error(str(exc))
+    day=now().astimezone(BUD).date().isoformat()
+    data=store.dashboard(day)
+    upcoming=[e for e in data["events"] if parse_time(e["kickoff"])>now()]
+    st.metric("Mai hátralévő meccsek",len(upcoming))
+    if not upcoming:
+        st.info("A napi lista betöltésével indulhat a próba.")
+        return
+    league_names=sorted({e["league"] for e in upcoming})
+    league=st.selectbox("Bajnokság",["Összes"]+league_names,key="radar_league")
+    matches=[e for e in upcoming if league=="Összes" or e["league"]==league]
+    labels={e["id"]:f"{local_time(e['kickoff'])[:5]} · {e['home']} – {e['away']} · {e['league']}" for e in matches}
+    chosen=st.selectbox("Mérkőzés",list(labels),format_func=labels.get,key="radar_match")
+    selected=next(e for e in matches if e["id"]==chosen)
+    interval_minutes=st.selectbox("Figyelési időköz", [5,10,15],index=2,
+                                   format_func=lambda m:f"{m} perc",key="radar_interval")
+    # Explicit selection: switching event stops any existing monitor and requests fresh opt-in.
+    if st.session_state.get("radar_watch_event")!=chosen:
+        st.session_state["radar_watch_event"]=chosen
+        st.session_state["radar_monitor"]=False
+    monitor=st.checkbox("Automatikus figyelés, amíg ez az oldal nyitva van",key="radar_monitor")
+    st.caption(f"Egy teljes lekérdezés legfeljebb 3 kredit; a próba napi saját plafonja {PILOT_DAILY_LIMIT}. Ha a keret elfogy, nem kér új oddsot.")
+
+    @st.fragment(run_every=f"{interval_minutes}m" if monitor else None)
+    def live_panel():
+        minutes=(parse_time(selected["kickoff"])-now()).total_seconds()/60
+        day_now=now().astimezone(BUD).date().isoformat()
+        left=store.setting("remaining","–")
+        a,b=st.columns(2)
+        a.metric("Hátra a kezdésig",f"{max(0,int(minutes))} perc")
+        b.metric("API-kredit maradék",left)
+        st.caption(f"Saját mai keret: {store.used(day_now)} / {PILOT_DAILY_LIMIT} kredit")
+        click=st.button("Oddsok frissítése (max. 3 kredit)",key="radar_snapshot",disabled=not (0<minutes<=60))
+        if not (0<minutes<=60):
+            st.info("Még nincs az utolsó órában, vagy már elkezdődött. Nincs oddslekérés.")
+        elif click or monitor:
+            try:
+                result,rows=api.pilot_snapshot(selected,interval_minutes*60)
+                if result=="ok":
+                    st.success(f"Rögzítve: {rows} odds. A hiányzó irodák/piacok nem lettek becsülve." if rows else "Az adatforrás nem adott vissza használható oddsot.")
+                elif result=="quota":
+                    st.warning("A napi vagy szolgáltatói kreditkeret nem enged további lekérést.")
+                elif result=="wait":
+                    st.caption("A következő lekérés az időköz lejártával esedékes.")
+                else:
+                    st.warning("A mérkőzés adata megváltozott, vagy már elkezdődött; a válasz nem került mentésre.")
+            except ProviderError as exc:
+                st.error(str(exc))
+        event=next((e for e in store.dashboard(day)["events"] if e["id"]==chosen),None)
+        if not event or not event["series"]:
+            st.info("Még nincs rögzített odds az adott mérkőzéshez.")
+            return
+        import pandas as pd
+        market=st.selectbox("Piac",["Mind","1X2","Gól 1.5","Gól 2.5"],key="radar_market")
+        series=[s for s in event["series"] if market=="Mind" or s["market"].startswith(market)]
+        if not series:
+            st.info("A kiválasztott piacot nem adta vissza az adatforrás.")
+            return
+        rows=[{
+            "Iroda":s["book_title"],"Piac":s["market"],"Kimenetel":s["outcome"],
+            "Első":s["first"],"Utolsó":s["last"],
+            "Változás %":round(s["change"],2) if s["change"] is not None else None,
+            "Visszafordulás":"Igen" if s["reversal"] else "",
+            "Rögzítve":local_time(s["captured"]),"Forrás ideje":local_time(s["source_time"])
+        } for s in series]
+        st.dataframe(pd.DataFrame(rows),hide_index=True,use_container_width=True)
+        choices={f"{s['book_title']} • {s['market']} • {s['outcome']}":s for s in series}
+        selected_series=choices[st.selectbox("Oddsdiagram",list(choices),key="radar_chart")]
+        history=pd.DataFrame(selected_series["history"],columns=["Rögzítés","Odds"])
+        history["Rögzítés"]=pd.to_datetime(history["Rögzítés"],utc=True).dt.tz_convert(BUD)
+        st.line_chart(history.set_index("Rögzítés"))
+        st.caption("Az első megfigyelés nem feltétlenül nyitó odds; a fő és alternatív piac külön szerepel. A felület nem állítja, hogy egy elmozdulás győzelmet jelez.")
+    live_panel()
+
+if __name__=="__main__":
+    st.set_page_config(page_title="Football Value AI • Odds Radar",page_icon="⏱️")
+    run()
