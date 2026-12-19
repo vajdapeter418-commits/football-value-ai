@@ -64,7 +64,10 @@ def authorized():
     return True
 
 @st.cache_resource
-def server_watch(db_path):
+def server_watch(db_path, fingerprint, _url):
+    if _url:
+        from odds_radar.cloud import CloudStore
+        return WatchManager(CloudStore(_url, db_path))
     return WatchManager(Store(db_path))
 
 def league_discovery(api):
@@ -95,13 +98,36 @@ def run():
     st.caption("Utolsó 60 perc · 1X2 · 1,5 és 2,5 gól · csak adatgyűjtés")
     if not authorized():
         return
+    url=secret("ODDS_RADAR_DATABASE_URL").strip()
+    if not url and secret("ODDS_RADAR_LOCAL") != "1":
+        st.error("Hiányzik az ODDS_RADAR_DATABASE_URL. A védelem érdekében a figyelés nem indul üres helyi adatbázissal.")
+        return
+    db_path=secret("ODDS_RADAR_DB_PATH") or str(DEFAULT_DB)
+    try:
+        worker=server_watch(db_path, hashlib.sha256(url.encode()).hexdigest(), url)
+        store=worker.store
+        persisted=worker.state.get()
+    except Exception:
+        st.error("A Radar tárolója nem érhető el vagy az import sikertelen. Ellenőrizd a beállításokat és a mentést.")
+        return
+    if url:
+        st.caption("Privát PostgreSQL · A mentett állapot betöltve.")
+    else:
+        st.warning("Helyi SQLite mód. Újratelepítéskor az adatok elveszhetnek.")
+    st.caption("Leállt vagy alvó szerveren nincs gyűjtés. Belépéskor az aktív figyelés folytatódhat a kezdésig. A kimaradt minták nem pótolhatók.")
+    today=now().astimezone(BUD).date()
+    if st.checkbox("Oddsarchívum megnyitása"):
+        date=st.date_input("Kezdés napja (Budapest)", value=today)
+        records=store.archive(date.isoformat())
+        if records:
+            st.dataframe(records, hide_index=True, use_container_width=True)
+            st.caption("A kezdés és a rögzítés időbélyege UTC-ben szerepel.")
+        else:
+            st.info("Erre a napra nincs mentett odds.")
     key=secret("ODDS_API_KEY")
     if not key:
-        st.warning("Az ODDS_API_KEY hiányzik a szerver Secrets beállításából.")
+        st.warning("Az ODDS_API_KEY hiányzik. Csak az archívum érhető el.")
         return
-    db_path=os.getenv("ODDS_RADAR_DB_PATH",str(DEFAULT_DB))
-    worker=server_watch(db_path)
-    store=worker.store
     api=API(key,store,BOOKMAKERS,PILOT_DAILY_LIMIT)
     worker.configure(api)
     st.success("API-kulcs be van állítva. Érvényességét a lekérdezés ellenőrzi.")
@@ -114,10 +140,12 @@ def run():
             st.success(f"Ligák lekérdezve. {count} esemény érkezett a szolgáltatótól (következő nap első órája is).")
         except ProviderError as exc:
             st.error(str(exc))
-    day=now().astimezone(BUD).date().isoformat()
+    day=today.isoformat()
+    if persisted and persisted["enabled"] and parse_time(persisted["kickoff"]) > now():
+        day=parse_time(persisted["kickoff"]).astimezone(BUD).date().isoformat()
     data=store.dashboard(day)
     upcoming=[e for e in data["events"] if parse_time(e["kickoff"])>now()]
-    st.metric("Mai hátralévő meccsek",len(upcoming))
+    st.metric(f"Hátralévő meccsek · {day}",len(upcoming))
     persisted=worker.state.get()
     available=[e for e in data["events"] if parse_time(e["kickoff"])>now() or e["series"] or
                (persisted and persisted["event_id"]==e["id"])]
@@ -174,8 +202,10 @@ def run():
         a.metric("Hátra a kezdésig",f"{max(0,int(minutes))} perc")
         b.metric("API-kredit maradék",left)
         st.caption(f"Saját mai keret: {store.used(day_now)} / {PILOT_DAILY_LIMIT} kredit")
-        click=st.button("Oddsok frissítése (max. 3 kredit)",key="radar_snapshot",disabled=not (0<minutes<=60))
-        if not (0<minutes<=60):
+        click=st.button("Oddsok frissítése (max. 3 kredit)",key="radar_snapshot",disabled=active or not (0<minutes<=60))
+        if active:
+            st.caption("Aktív figyelés alatt a kézi frissítés szünetel.")
+        elif not (0<minutes<=60):
             st.info("Még nincs az utolsó órában, vagy már elkezdődött. Nincs oddslekérés.")
         elif click:
             try:
