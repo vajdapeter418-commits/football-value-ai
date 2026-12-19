@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS observations (
   PRIMARY KEY(event_id, book, market, outcome, captured)
 );
 CREATE INDEX IF NOT EXISTS observations_event ON observations(event_id, captured);
+CREATE INDEX IF NOT EXISTS observations_date ON observations(kickoff, captured);
 CREATE TABLE IF NOT EXISTS usage (
   id INTEGER PRIMARY KEY, day TEXT NOT NULL, scope TEXT NOT NULL,
   ts TEXT NOT NULL, charged INTEGER NOT NULL, status TEXT NOT NULL
@@ -94,22 +95,29 @@ class Store:
     def setting(self, key, fallback=""):
         with self.connect() as db:
             row = db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
-        return row[0] if row else fallback
+        return row["value"] if row else fallback
 
     def used(self, day):
         with self.connect() as db:
-            return db.execute("SELECT COALESCE(SUM(charged),0) FROM usage WHERE day=?", (day,)).fetchone()[0]
+            return db.execute("SELECT COALESCE(SUM(charged),0) AS total FROM usage WHERE day=?", (day,)).fetchone()["total"]
 
     def reserve(self, scope, estimate, daily_limit, t):
         day = t.astimezone(BUD).date().isoformat()
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            used = db.execute("SELECT COALESCE(SUM(charged),0) FROM usage WHERE day=?", (day,)).fetchone()[0]
+            used = db.execute("SELECT COALESCE(SUM(charged),0) AS total FROM usage WHERE day=?", (day,)).fetchone()["total"]
+            remaining = db.execute("SELECT value FROM meta WHERE key='remaining'").fetchone()
+            if remaining:
+                balance = int(remaining["value"]) - estimate
+                if balance < 0:
+                    return None
             if used + estimate > daily_limit:
                 return None
-            cur = db.execute("INSERT INTO usage(day,scope,ts,charged,status) VALUES (?,?,?,?,?)",
+            if remaining:
+                db.execute("UPDATE meta SET value=? WHERE key='remaining'", (str(balance),))
+            cur = db.execute("INSERT INTO usage(day,scope,ts,charged,status) VALUES (?,?,?,?,?) RETURNING id",
                              (day, scope, iso(t), estimate, "reserved"))
-            return cur.lastrowid
+            return cur.fetchone()["id"]
 
     def finish(self, reservation, actual, status):
         with self.connect() as db:
@@ -126,7 +134,7 @@ class Store:
     def due(self, scope, interval, t):
         with self.connect() as db:
             row = db.execute("SELECT ts FROM attempts WHERE scope=?", (scope,)).fetchone()
-        return not row or (t - parse_time(row[0])).total_seconds() >= interval
+        return not row or (t - parse_time(row["ts"])).total_seconds() >= interval
 
     def add_event(self, item, seen):
         kickoff = parse_time(item.get("commence_time"))
@@ -154,8 +162,19 @@ class Store:
             return 0
         rows = normalized_rows(event, captured, books)
         with self.connect() as db:
-            cur = db.executemany("INSERT OR IGNORE INTO observations VALUES (?,?,?,?,?,?,?,?,?)", rows)
+            cur = db.executemany("INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING", rows)
             return cur.rowcount
+
+    def archive(self, day):
+        """All kickoff versions, grouped by the original Budapest match date."""
+        start, end = day_bounds(day)
+        with self.connect() as db:
+            return [dict(row) for row in db.execute("""
+                SELECT e.league, e.home, e.away, o.* FROM observations o
+                JOIN events e ON e.id=o.event_id
+                WHERE o.kickoff>=? AND o.kickoff<?
+                ORDER BY o.kickoff,o.event_id,o.captured,o.book,o.market,o.outcome
+            """, (iso(start), iso(end)))]
 
     def dashboard(self, day):
         start, end = day_bounds(day)
@@ -165,7 +184,7 @@ class Store:
             rows = [dict(r) for r in db.execute("""SELECT o.* FROM observations o
                 JOIN events e ON e.id=o.event_id WHERE e.kickoff>=? AND e.kickoff<?
                 ORDER BY o.captured""", (iso(start), iso(end)))]
-            meta = {r[0]:r[1] for r in db.execute("SELECT * FROM meta")}
+            meta = {r["key"]:r["value"] for r in db.execute("SELECT * FROM meta")}
         # Never combine series from different books, market keys, or kickoff versions.
         current_kickoffs = {e["id"]: e["kickoff"] for e in events}
         groups = collections.defaultdict(list)
@@ -311,7 +330,7 @@ class API:
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT ts FROM attempts WHERE scope=?", (scope,)).fetchone()
-            if row and (t-parse_time(row[0])).total_seconds() < interval:
+            if row and (t-parse_time(row["ts"])).total_seconds() < interval:
                 return "wait", 0
             db.execute("INSERT INTO attempts VALUES (?,?) ON CONFLICT(scope) DO UPDATE SET ts=excluded.ts",
                        (scope, iso(t)))
