@@ -57,3 +57,36 @@ class CloudTests(unittest.TestCase):
             request.assert_called_once()
         self.assertEqual(len(stores[1].dashboard("2026-12-18")["events"][0]["series"]), 7)
         network.assert_not_called()
+
+
+class CloudTlsTests(unittest.TestCase):
+    @patch("odds_radar.cloud.ConnectionPool")
+    def test_explicit_ca_and_hostname_verification(self, pool):
+        import certifi
+        import ssl
+        from odds_radar.cloud import CloudStore, RadarConnection
+
+        CloudStore("postgresql://example.invalid/db?sslmode=disable", "unused")
+        options = pool.call_args.kwargs
+        self.assertIs(options["connection_class"], RadarConnection)
+        params = options["kwargs"]
+        self.assertEqual(params["sslmode"], "verify-full")
+        self.assertEqual(params["sslrootcert"], certifi.where())
+        self.assertTrue(ssl.create_default_context(cafile=params["sslrootcert"]).get_ca_certs())
+
+    def test_pool_logs_only_safe_diagnostic(self):
+        from psycopg import Connection, OperationalError
+        from psycopg_pool import ConnectionPool, PoolTimeout
+        from odds_radar.cloud import RadarConnection
+
+        error = OperationalError("postgresql://owner:secret@private/db SSL error: certificate verify failed")
+        with patch.object(Connection, "connect", side_effect=error):
+            with self.assertLogs("psycopg.pool", level="WARNING") as logs:
+                with ConnectionPool(connection_class=RadarConnection, min_size=0, max_size=1) as pool:
+                    with self.assertRaises(PoolTimeout):
+                        pool.getconn(timeout=0.5)
+        output = " ".join(logs.output)
+        self.assertIn("certificate verification failed", output)
+        self.assertIn("CA=certifi", output)
+        self.assertNotIn("secret", output)
+        self.assertNotIn("private", output)
