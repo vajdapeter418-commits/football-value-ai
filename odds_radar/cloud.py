@@ -3,6 +3,8 @@ from contextlib import contextmanager
 from pathlib import Path
 import sqlite3
 
+import certifi
+from psycopg import Connection, OperationalError
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
@@ -26,11 +28,32 @@ class Transaction:
         return cursor
 
 
+class RadarConnection(Connection):
+    @classmethod
+    def connect(cls, *args, **kwargs):
+        # The pool logs connection failures before callers see a PoolTimeout.
+        try:
+            return super().connect(*args, **kwargs)
+        except OperationalError as exc:
+            detail = str(exc).lower()
+            if "certificate verify failed" in detail:
+                reason = "certificate verification failed"
+            elif "does not match host" in detail:
+                reason = "certificate hostname mismatch"
+            elif "root certificate" in detail:
+                reason = "cannot load root certificates"
+            else:
+                reason = "connection failed"
+            raise OperationalError(
+                f"Radar PostgreSQL {reason} (sslmode=verify-full, CA=certifi)"
+            ) from None
+
+
 class CloudStore(Store):
     def __init__(self, url, legacy_path):
         self.pool = ConnectionPool(
-            url, open=True, min_size=0, max_size=6, timeout=12,
-            kwargs=dict(row_factory=dict_row, sslmode="verify-full", sslrootcert="system", connect_timeout=8,
+            url, connection_class=RadarConnection, open=True, min_size=0, max_size=6, timeout=12,
+            kwargs=dict(row_factory=dict_row, sslmode="verify-full", sslrootcert=certifi.where(), connect_timeout=8,
                         prepare_threshold=None),
         )
         try:
