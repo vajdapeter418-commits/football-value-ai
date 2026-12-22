@@ -376,3 +376,29 @@ def panel(store):
             st.error(str(e))
 
 
+
+
+def archive_run():
+    """Legacy investigations are retained, but no new 1X2 collection in goal mode."""
+    st.title("Korábbi 1X2 archívum")
+    st.caption("Csak előzmények; nincs új oddslekérés vagy adatbevitel.")
+    try:
+        store = Store()
+    except Exception:
+        st.error("A korábbi archívum nem érhető el.")
+        return
+    try:
+        matches = store.matches()
+        if not matches:
+            st.info("Nincs elérhető korábbi vizsgálat.")
+            return
+        labels = {m["id"]: f'{m["home"]} – {m["away"]} | {m["match_date"]}' for m in matches}
+        selected = st.selectbox("Mentett vizsgálat", list(labels), format_func=labels.get)
+        records = store.records(selected)
+        st.dataframe(display(records), hide_index=True)
+        st.download_button("Archív vizsgálat letöltése",
+                           json.dumps({"match": next(m for m in matches if m["id"] == selected),
+                                       "records": records}, ensure_ascii=False, indent=2),
+                           file_name="legacy-investigation.json", mime="application/json")
+    finally:
+        store.close()

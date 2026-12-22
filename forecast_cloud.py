@@ -11,6 +11,7 @@ from urllib.parse import urlencode, quote, urlsplit
 from urllib.request import Request, build_opener
 
 from forecast_journal import Journal, canonical, digest, now, utc
+from goal_markets import MARKETS, probabilities, outcomes
 from prematch_archive import NoRedirect
 
 ZERO='0'*64
@@ -44,6 +45,15 @@ def restore_journal(exported):
                     or any(len(x)!=3 or any(type(g) is not int or not 0<=g<=100 for g in x[:2])
                            or not math.isfinite(x[2]) or not 0<=x[2]<=1 for x in p['top5'])):
                 raise ValueError('Invalid saved probabilities')
+            if 'goal_probabilities' in p or 'goal_model_version' in p:
+                gp = p.get('goal_probabilities')
+                expected = probabilities(*p['lambdas'])
+                if (p.get('goal_model_version') != 'poisson-goals-v1' or not isinstance(gp, dict)
+                        or set(gp) != set(MARKETS)
+                        or any(not isinstance(v, (int,float)) or not math.isfinite(v)
+                               or not 0 <= v <= 1 or abs(v - expected[k]) > 1e-10
+                               for k,v in gp.items())):
+                    raise ValueError('Invalid goal probabilities')
             j.db.execute('INSERT INTO forecast_journal(fixture_key,payload,previous_hash,entry_hash) VALUES(?,?,?,?)',
                          (digest(fixture),canonical(p),entry['previous_hash'],entry['entry_hash']))
         j.db.commit()
@@ -119,6 +129,32 @@ def evaluate(state):
                      'brier':sum((v-int(i==y))**2 for i,v in enumerate(p['one_x_two']))})
     return {'evaluated':len(rows),'pending':pending,'void':void,'rows':rows,
             'means':{k:sum(r[k] for r in rows)/len(rows) for k in ('top1','top5','nll','brier')} if rows else {}}
+
+
+def evaluate_goals(state):
+    """New frozen goal forecasts only; do not score retrospectively derived legacy rows."""
+    validate_state(state)
+    latest = {e['payload']['prediction_hash']: e['payload'] for e in state['results']}
+    rows = []
+    pending = void = legacy = 0
+    for entry in state['journal']['entries']:
+        p = entry['payload']
+        if 'goal_probabilities' not in p:
+            legacy += 1
+            continue
+        result = latest.get(entry['entry_hash'])
+        if result is None:
+            pending += 1
+        elif result['status'] == 'void':
+            void += 1
+        else:
+            rows.append((p['goal_probabilities'], outcomes(*result['score'])))
+    metrics = [{"Piac": k, "Brier": round(sum((p[k]-y[k])**2 for p,y in rows)/len(rows),4),
+                "Átlagos becslés (%)": round(100*sum(p[k] for p,y in rows)/len(rows),1),
+                "Tényleges gyakoriság (%)": round(100*sum(y[k] for p,y in rows)/len(rows),1)}
+               for k in MARKETS] if rows else []
+    return {'evaluated':len(rows),'pending':pending,'void':void,'legacy':legacy,
+            'metrics':metrics}
 
 
 def pack(state):

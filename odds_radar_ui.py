@@ -95,7 +95,7 @@ def local_time(value):
 
 def run():
     st.title("⏱️ Odds Radar")
-    st.caption("Utolsó 60 perc · 1X2 · 1,5 és 2,5 gól · csak adatgyűjtés")
+    st.caption("Utolsó 60 perc · 1,5–4,5 gól alatt/felett · BTTS · csak adatgyűjtés")
     if not authorized():
         return
     url=secret("ODDS_RADAR_DATABASE_URL").strip()
@@ -163,6 +163,11 @@ def run():
     preferred=persisted["event_id"] if persisted and persisted["event_id"] in ids else ids[0]
     chosen=st.selectbox("Mérkőzés",ids,index=ids.index(preferred),format_func=labels.get,key="radar_match")
     selected=next(e for e in matches if e["id"]==chosen)
+    if selected["sport"] == "soccer_epl" and parse_time(selected["kickoff"]) > now():
+        with st.expander("Gólpiaci előrejelzés mentése (Premier League)"):
+            from forecast_journal_ui import capture_event
+            capture_event({"id": selected["id"], "home_team": selected["home"],
+                           "away_team": selected["away"], "commence_time": selected["kickoff"]})
     intervals=[5,10,15]
     default_interval=(persisted["interval"]//60 if persisted and persisted["event_id"]==chosen else 15)
     interval_minutes=st.selectbox("Figyelési időköz",intervals,index=intervals.index(default_interval),
@@ -225,8 +230,9 @@ def run():
             st.info("Még nincs rögzített odds az adott mérkőzéshez.")
             return
         import pandas as pd
-        market=st.selectbox("Piac",["Mind","1X2","Gól 1.5","Gól 2.5"],key="radar_market")
-        series=[s for s in event["series"] if market=="Mind" or s["market"].startswith(market)]
+        market=st.selectbox("Piac",["Mind","Gól 1.5","Gól 2.5","Gól 3.5","Gól 4.5","BTTS"],key="radar_market")
+        series=[s for s in event["series"] if (s["market"].startswith("Gól ") or s["market"] == "BTTS")
+                and (market=="Mind" or s["market"].startswith(market))]
         if not series:
             st.info("A kiválasztott piacot nem adta vissza az adatforrás.")
             return
@@ -243,7 +249,7 @@ def run():
         history=pd.DataFrame(selected_series["history"],columns=["Rögzítés","Odds"])
         history["Rögzítés"]=pd.to_datetime(history["Rögzítés"],utc=True).dt.tz_convert(BUD)
         st.line_chart(history.set_index("Rögzítés"))
-        st.caption("Az első megfigyelés nem feltétlenül nyitó odds; a fő és alternatív piac külön szerepel. A felület nem állítja, hogy egy elmozdulás győzelmet jelez.")
+        st.caption("Az első megfigyelés nem feltétlenül nyitó odds; a fő és alternatív piac külön szerepel. Az oddsmozgás nem igazolja, hogy a gólpiaci kimenetel bekövetkezik.")
     live_panel()
 
 if __name__=="__main__":

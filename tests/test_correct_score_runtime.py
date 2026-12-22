@@ -1,4 +1,4 @@
-"""Correct-score backtest in the real Streamlit runtime, offline CSV fixtures."""
+"""Goal-market backtest in the real Streamlit runtime, offline CSV fixtures."""
 from datetime import date, timedelta
 from io import BytesIO
 from pathlib import Path
@@ -23,12 +23,12 @@ class CorrectScoreRuntimeTests(unittest.TestCase):
             self.assertFalse(app.exception)
             return app
 
-    def test_backtest_renders_correct_score_metrics(self):
+    def test_backtest_renders_goal_metrics(self):
         app = self.run_backtest(80)
         metrics = {m.label: m.value for m in app.metric}
         self.assertEqual(metrics['Tesztelt mérkőzések'], '20')
-        self.assertEqual(metrics['Első tipp találati aránya'], '0.0%')
-        self.assertEqual(metrics['Top 5 találati aránya'], '100.0%')
+        self.assertNotIn('Első tipp találati aránya', metrics)
+        self.assertTrue(any('Modell Brier' in list(df.value.columns) for df in app.dataframe))
         self.assertTrue(any('akkori szolgáltatói elérhetőségét' in c.value for c in app.caption))
 
     def test_warmup_only_does_not_render_invalid_percentages(self):

@@ -1,13 +1,31 @@
-# Football Value AI
+# Football Value AI – Gól Radar
 
-A meglévő Premier League Poisson-modell, Brier-visszateszt és FPL-panel mellett külön oldalsávos **Oddsmozgás-nyomozó** modul.
+Az alkalmazás aktív előrejelzései és Odds Radar gyűjtése a rendes játékidős
+gólpiacokra korlátozódnak: 1,5 / 2,5 / 3,5 / 4,5 alatt és felett, valamint
+BTTS igen/nem. Tét nélküli statisztikai kutatás; nem indít fogadást.
+
+- A Premier League Poisson-gólátlagok változatlanok. A gólpiaci előrejelzés és
+  időrendi Brier-visszateszt az összgólokat és BTTS-t méri, nem nyereséget.
+- A 60 perces Radar eseményenként a `totals,alternate_totals,btts` kulcsokat
+  kéri. Legfeljebb 3 kredit/lekérés (a jelenlegi, legfeljebb 10 irodás konfigurációban),
+  és változatlan napi 36 kredites saját plafon. Hiányzó piacot nem becsül.
+- A korábbi 1X2 nyomozó a felületen csak olvasható archívum lett.
+  A korábbi kód, adatbázis-séma, mentett odds, időbélyeg és hash-lánc megmaradt.
+- Új Premier League gólpiaci előrejelzést a Radar meccsválasztója alatt lehet
+  rögzíteni. A régi naplóban az akkor nem rögzített gólpiaci esélyeket nem
+  számoljuk bele utólag az új prospektív minőségmérésbe.
+- A 1X2 és pontos eredmény korábbi háttérfüggvényei és kompatibilitási mezői
+  megmaradnak a régi napló és tesztek miatt; az új aktív felület ezeket nem ajánlja.
+
+A további szakaszok a régi 1X2 nyomozó örökölt technikai és archívumleírását
+tartalmazzák; ez a gyűjtő nem az aktív gólpiaci felület része.
 
 ## Telepítés a meglévő Streamlit-alkalmazásba
 
 1. A csomag összes fájlját töltsd fel a kódtár gyökerébe, a módosított `streamlit_app.py` fájllal együtt. A Streamlit belépési pont továbbra is `streamlit_app.py`.
 2. A `requirements.txt` változatlan: `streamlit>=1.40,<2`. A grafikonok a Streamlit pandas-függőségét használják.
 3. Helyben: `pip install -r requirements.txt`, majd `streamlit run streamlit_app.py`.
-4. Az oldalsávon válaszd az Oddsmozgás-nyomozót. A korábbi elemzés és FPL ugyanazon az eredeti oldalon marad.
+4. Az oldalsávon válaszd a Gólpiaci elemzés és FPL, az Odds Radar (60 perc) vagy a Tippek naplója oldalt. A korábbi nyomozás a Korábbi 1X2 archívumban érhető el.
 
 ## Adatkapcsolatok
 

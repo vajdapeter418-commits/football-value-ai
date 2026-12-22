@@ -62,6 +62,7 @@ class Journal:
     def capture(self,raw,*,fixture_id,home,away,season,kickoff,source_url):
         # Baseline functions are imported unchanged from the actual main application.
         from streamlit_app import feldolgozas, becsles, goltabla, pontos_eredmenyek
+        from goal_markets import probabilities
         captured=utc(now());kickoff=utc(kickoff)
         if not re.fullmatch(r'20\d\d/\d\d',season):raise ValueError('Invalid season')
         year=int(season[:4])
@@ -95,6 +96,7 @@ class Journal:
                  'model':'unchanged_main_baseline','model_code_hash':hashlib.sha256(
                      ''.join(inspect.getsource(f) for f in (becsles,goltabla,pontos_eredmenyek)).encode()).hexdigest(),
                  'lambdas':[lh,la],'one_x_two':p,'top5':pontos_eredmenyek(lh,la),
+                 'goal_model_version':'poisson-goals-v1','goal_probabilities':probabilities(lh,la),
                  'counts':[len(history),nh,na]}
         try:
             self.db.execute('BEGIN IMMEDIATE')

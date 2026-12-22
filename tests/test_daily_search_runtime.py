@@ -26,13 +26,15 @@ class DailyRuntimeTests(unittest.TestCase):
         self.assertFalse(app.exception)
         return app
 
-    def test_full_entrypoint_defaults_today_keeps_manual_day_and_never_auto_fetches(self):
+    def test_legacy_archive_readonly_and_standalone_keeps_daily_search(self):
         csv='Div,Date,HomeTeam,AwayTeam,FTHG,FTAG\n'+''.join(
             f'E0,{day:02d}/08/2026,A,B,2,1\n' for day in range(1,21))
         with patch('urllib.request.urlopen',side_effect=lambda *a,**k:BytesIO(csv.encode())),patch.object(ui,'list_football_leagues') as leagues,patch.object(ui,'list_football_events') as events,patch.object(ui,'collect_odds') as odds:
             app=AppTest.from_file(str(Path(__file__).parents[1]/'streamlit_app.py')).run()
-            app.sidebar.radio[0].set_value('Oddsmozgás-nyomozó').run()
+            app.sidebar.radio[0].set_value('Korábbi 1X2 archívum').run()
             self.assertFalse(app.exception)
+            self.assertTrue(any('Csak előzmények' in c.value for c in app.caption))
+            app=self.app()
             self.assertEqual(next(r for r in app.radio if r.label=='Nézet').value,'Napi mérkőzéskeresés')
             self.assertEqual(app.date_input(key='daily_match_day').value,date(2026,10,24))
             app.date_input(key='daily_match_day').set_value(date(2026,10,20)).run()

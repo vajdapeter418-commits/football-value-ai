@@ -187,28 +187,9 @@ def forma_mutatasa(meccsek, csapat):
             "Helyszín": "Hazai" if otthon else "Idegenben",
             "Lőtt": lott,
             "Kapott": kapott,
-            "Eredmény": (
-                "GY" if lott > kapott
-                else "D" if lott == kapott
-                else "V"
-            ),
         })
 
     st.subheader(f"{csapat} – legutóbbi {len(sorok)} meccs")
-
-    jelek = [r["Eredmény"] for r in sorok]
-
-    st.write(" → ".join(jelek))
-    st.caption(
-        "Balról a legfrissebb. "
-        "GY = győzelem, D = döntetlen, V = vereség."
-    )
-
-    st.write(
-        f"Győzelem: {jelek.count('GY')} · "
-        f"Döntetlen: {jelek.count('D')} · "
-        f"Vereség: {jelek.count('V')}"
-    )
 
     st.write(
         f"Gólok: {sum(r['Lőtt'] for r in sorok)} lőtt / "
@@ -236,298 +217,75 @@ def letoltes(kod):
 
 
 def main():
-    st.title("⚽ Football Value AI")
+    from goal_markets import display_rows, probabilities, chronological_backtest, summarize
 
+    st.title("⚽ Football Value AI – Gól Radar")
+    st.caption("Tét nélküli kutatás • Összes gól és BTTS • Rendes játékidő")
     ideny = st.selectbox("Idény", ["2026/27", "2025/26"])
     kod = {"2026/27": "2627", "2025/26": "2526"}[ideny]
-
     try:
         with st.spinner("Adatok betöltése…"):
             meccsek = letoltes(kod)
+    except Exception:
+        st.error("Az adatbetöltés sikertelen. Próbáld a másik idényt.")
+        return
 
-    except Exception as hiba:
-        st.error(
-            "Az adatbetöltés sikertelen. Próbáld a másik idényt."
-        )
-
-        with st.expander("Hiba részletei"):
-            st.text(str(hiba))
-
-        st.stop()
-
-    csapatok = sorted(
-        {m[0] for m in meccsek}
-        | {m[1] for m in meccsek}
-    )
-
-    st.caption(
-        f"{len(meccsek)} meccs • "
-        f"{min(m[4] for m in meccsek):%Y.%m.%d.}–"
-        f"{max(m[4] for m in meccsek):%Y.%m.%d.}"
-    )
-
-    elemzes, teszt = st.tabs(
-        ["Mérkőzéselemzés", "Visszateszt"]
-    )
+    csapatok = sorted({t for m in meccsek for t in m[:2]})
+    st.caption(f"Premier League • {len(meccsek)} meccs • "
+               f"{min(m[4] for m in meccsek):%Y.%m.%d.}–{max(m[4] for m in meccsek):%Y.%m.%d.}")
+    elemzes, teszt = st.tabs(["Gólpiaci elemzés", "Gólpiaci visszateszt"])
 
     with elemzes:
-        st.info(
-            "Statisztikai becslés, nem élő adat. "
-            "A kiválasztott idény összes elérhető "
-            "eredményét használjuk."
-        )
-
-        with st.form("elemzes"):
+        st.info("Statisztikai becslés az idény eddig letöltött eredményeiből, nem élő xG vagy odds.")
+        with st.form("goal_analysis"):
             hazai = st.selectbox("Hazai csapat", csapatok)
-            vendeg = st.selectbox(
-                "Vendégcsapat", csapatok, index=1
-            )
-
-            st.caption(
-                "Az aktuális, rendes játékidős "
-                "1X2 oddsokat add meg."
-            )
-
-            oh = st.number_input(
-                "Hazai odds",
-                min_value=1.01,
-                value=2.30,
-                step=0.01,
-            )
-            od = st.number_input(
-                "Döntetlen odds",
-                min_value=1.01,
-                value=3.20,
-                step=0.01,
-            )
-            ov = st.number_input(
-                "Vendég odds",
-                min_value=1.01,
-                value=3.00,
-                step=0.01,
-            )
-
-            indul = st.form_submit_button(
-                "Elemzés indítása",
-                use_container_width=True,
-            )
-
+            vendeg = st.selectbox("Vendégcsapat", csapatok, index=min(1, len(csapatok)-1))
+            indul = st.form_submit_button("Gólelemzés indítása", use_container_width=True)
         if indul:
             if hazai == vendeg:
                 st.error("Válassz két különböző csapatot.")
-
             else:
                 try:
-                    p, gh, gv, nh, nv = becsles(
-                        meccsek, hazai, vendeg
-                    )
-
+                    _, gh, gv, nh, nv = becsles(meccsek, hazai, vendeg)
+                    probs = probabilities(gh, gv)
                 except ValueError as hiba:
                     st.error(str(hiba))
-                    st.stop()
-
-                if nh < 10 or nv < 10:
-                    st.warning(
-                        "⚠️ Kevés adat — bizonytalan becslés. "
-                        f"{nh} hazai és {nv} idegenbeli "
-                        "meccs alapján számolunk. "
-                        "A pozitív hozam nem igazolt "
-                        "fogadási előny."
-                    )
-
-                st.caption(
-                    "A tízmeccses határ óvatossági szabály; "
-                    "elérése nem bizonyít megbízhatóságot."
-                )
-
-                st.subheader(f"{hazai} – {vendeg}")
-
-                st.write(
-                    f"Becsült gólátlag: **{gh:.2f} – {gv:.2f}**"
-                )
-
-                st.caption(
-                    f"{nh} hazai és {nv} idegenbeli meccs alapján."
-                )
-
-                st.subheader("Legvalószínűbb pontos eredmények")
-
-                top = pontos_eredmenyek(gh, gv)
-
-                st.caption(
-                    "Az eredmények sorrendje: hazai–vendég. "
-                    "Rendes játékidő, hosszabbítás nélkül."
-                )
-
-                st.dataframe(
-                    [
-                        {
-                            "Eredmény": f"{h}–{v}",
-                            "Esély (%)": round(q * 100, 2),
-                            "Fair odds": round(1 / q, 2),
-                        }
-                        for h, v, q in top
-                    ],
-                    hide_index=True,
-                    use_container_width=True,
-                )
-
-                lefedes = sum(q for _, _, q in top) * 100
-
-                st.write(
-                    "Az öt eredmény együttes becsült esélye: "
-                    f"**{lefedes:.1f}%**. "
-                    "Minden más eredmény együtt: "
-                    f"**{100 - lefedes:.1f}%**."
-                )
-
-                st.warning(
-                    "A legvalószínűbb eredmény sem biztos tipp. "
-                    "Ezek a gólmodell becslései; "
-                    "a pontos eredmények pontosságát "
-                    "külön még nem teszteltük."
-                )
-
-                st.subheader("1X2 becslés")
-
-                nevek = [
-                    "Hazai győzelem",
-                    "Döntetlen",
-                    "Vendéggyőzelem",
-                ]
-
-                for nev, esely, odds in zip(
-                    nevek, p, [oh, od, ov]
-                ):
-                    with st.container(border=True):
-                        st.subheader(nev)
-
-                        st.metric(
-                            "Becsült esély",
-                            f"{esely * 100:.1f}%",
-                        )
-
-                        st.write(
-                            f"Fair odds: **{1 / esely:.2f}**"
-                        )
-
-                        st.metric(
-                            "Becsült várható hozam",
-                            f"{(esely * odds - 1) * 100:+.1f}%",
-                        )
-
-                st.caption(
-                    "Az alábbi forma tájékoztatás; "
-                    "külön nem módosítja a becslést."
-                )
-
-                forma_mutatasa(meccsek, hazai)
-                forma_mutatasa(meccsek, vendeg)
+                else:
+                    st.subheader(f"{hazai} – {vendeg}")
+                    st.metric("Becsült összes gól", f"{gh+gv:.2f}")
+                    st.caption(f"Hazai: {gh:.2f} · Vendég: {gv:.2f} · {nh} hazai és {nv} idegenbeli meccs")
+                    if min(nh, nv) < 10:
+                        st.warning("Kevés adat — bizonytalan becslés (10 megfelelő meccs alatt).")
+                    st.subheader("Gólok alatt / felett")
+                    st.dataframe(display_rows(gh, gv), hide_index=True, use_container_width=True)
+                    st.subheader("Mindkét csapat szerez gólt (BTTS)")
+                    btts = probs["Mindkét csapat szerez gólt"]
+                    col1, col2 = st.columns(2)
+                    col1.metric("BTTS – Igen", f"{100*btts:.1f}%")
+                    col2.metric("BTTS – Nem", f"{100*(1-btts):.1f}%")
+                    st.caption("A valószínűség nem garantált találat; a megbízhatóságot a visszateszt mutatja.")
+                    forma_mutatasa(meccsek, hazai)
+                    forma_mutatasa(meccsek, vendeg)
 
     with teszt:
-        st.subheader("Időrendi 1X2 és pontos eredmény visszateszt")
-
-        st.write(
-            "Minden meccsnél csak a korábbi napok "
-            "eredményeit használjuk. Kezdeti feltétel: "
-            "60 ligameccs és legalább 3 megfelelő hazai, "
-            "illetve idegenbeli csapatmeccs."
-        )
-
-        if st.button(
-            "Visszateszt indítása",
-            use_container_width=True,
-        ):
+        st.subheader("Időrendi gólpiaci visszateszt")
+        st.write("Csak az adott nap előtti eredményekből becslünk. Legalább 60 ligameccs és 3 megfelelő hazai, illetve idegenbeli meccs szükséges.")
+        if st.button("Visszateszt indítása", use_container_width=True):
             with st.spinner("Visszateszt…"):
-                sorok, kihagyott, pontos_sorok = visszateszt(meccsek)
-
-            st.metric("Tesztelt mérkőzések", len(sorok))
-            st.caption(
-                f"Kihagyott mérkőzések: {kihagyott}"
-            )
-
-            if sorok:
-                modell = sum(r[0] for r in sorok) / len(sorok)
-                alap = sum(r[1] for r in sorok) / len(sorok)
-
-                st.metric(
-                    "Modell Brier-pontszáma",
-                    f"{modell:.3f}",
-                )
-                st.metric(
-                    "Ligaátlagos becslés Brier-pontszáma",
-                    f"{alap:.3f}",
-                )
-
-                st.caption(
-                    "Kisebb érték = jobb. "
-                    "A háromkimeneteles Brier-pontszám "
-                    "0 és 2 közötti."
-                )
-
-                if modell < alap:
-                    st.write(
-                        "A modell ezen a mintán "
-                        "jobb volt a ligaátlagnál."
-                    )
-                else:
-                    st.write(
-                        "A modell ezen a mintán "
-                        "nem volt jobb a ligaátlagnál."
-                    )
-
-                st.write(
-                    "A referencia a korábbi napok "
-                    "eredményarányait használja, "
-                    "kimenetelenként egy kezdeti mintával. "
-                    "Mindkét módszert ugyanazokon "
-                    "a meccseken mérjük."
-                )
-
-                st.subheader("Pontos eredmények visszatesztje")
-                st.metric("Első tipp találati aránya", f"{100 * sum(r['top1'] for r in pontos_sorok) / len(pontos_sorok):.1f}%")
-                st.metric("Top 5 találati aránya", f"{100 * sum(r['top5'] for r in pontos_sorok) / len(pontos_sorok):.1f}%")
-                st.write(f"Átlagos becsült top 1 esély: **{100 * sum(r['top1_becsult'] for r in pontos_sorok) / len(pontos_sorok):.1f}%**")
-                st.write(f"Átlagos becsült top 5 esély: **{100 * sum(r['top5_becsult'] for r in pontos_sorok) / len(pontos_sorok):.1f}%**")
-                st.caption("A becsült és tényleges arányok összevetése első kalibrációs ellenőrzés; önmagában nem bizonyít fogadási előnyt.")
-
+                rows, skipped = chronological_backtest(meccsek, becsles)
+            st.metric("Tesztelt mérkőzések", len(rows))
+            st.caption(f"Kihagyott mérkőzések: {skipped}")
+            if rows:
+                st.dataframe(summarize(rows), hide_index=True, use_container_width=True)
+                st.caption("Brier: 0–1, kisebb érték jobb. Az alatt és BTTS-nem kimenetelek komplementerek; ugyanaz a Brier-értékük. A referencia a korábbi napok simított ligaátlaga.")
             else:
-                st.info(
-                    "Még nincs elég adat. "
-                    "Próbáld a 2025/26-os idényt."
-                )
-
-            st.caption("A teszt végleges történeti eredményadatokból számol. A korábbi napok eredményeit használja; "
-                       "az adatok akkori szolgáltatói elérhetőségét és későbbi javításait archívum nélkül nem igazolja.")
-
-            st.warning(
-                "A teszt az 1X2 esélyeket és a pontos eredmények "
-                "top 1/top 5 találatait méri. Nem vizsgál fogadási nyereséget."
-            )
+                st.info("Még nincs elég adat. Próbáld a 2025/26-os idényt.")
+            st.caption("A végleges történeti adatok akkori szolgáltatói elérhetőségét és későbbi javításait archívum nélkül nem igazolja a teszt.")
+            st.warning("Ez valószínűségi ellenőrzés, nem fogadási nyereségmérés.")
 
     with st.expander("Módszer és korlátok"):
-        st.write(
-            "Ligaátlaghoz viszonyított gólátlagokat "
-            "használunk, öt ligaátlagos mintameccses "
-            "simítással. A két csapat góljait független "
-            "Poisson-eloszlással közelítjük. "
-            "A fair odds a becsült esély reciproka, "
-            "nem fogadóirodai ajánlat."
-        )
-
-        st.write(
-            "Nem kezeljük külön az ellenfelek erősségét, "
-            "a sérüléseket és a kezdőcsapatokat. "
-            "A mérkőzéselemzés teljes idényadatot használ; "
-            "korábbi meccsre nem előzetes teszt. "
-            "A visszateszt időrendben számol. "
-            "Nincs garantált nyereség."
-        )
-
-    st.caption(
-        "Adatforrás: Football-Data.co.uk • "
-        "Legfeljebb 24 órás gyorsítótár."
-    )
+        st.write("Az eredeti, független Poisson-gólmodell változatlan. Az összes gól várható értéke a két gólátlag összege. A sérülések, kezdők és ellenfélerősség külön nincsenek modellezve. Korábbi mérkőzéshez csak az időrendi visszateszt eredménye tekinthető előzetes becslésnek.")
+    st.caption("Adatforrás: Football-Data.co.uk, legfeljebb 24 órás gyorsítótár.")
 
 
 # FPL CSAPATHÍREK – a meglévő fájl legvégére másolandó
@@ -885,10 +643,10 @@ def fpl_panel():
 
 if __name__ == "__main__":
     st.set_page_config(page_title="Football Value AI", page_icon="⚽", layout="centered")
-    oldal = st.sidebar.radio("Funkció", ["Mérkőzéselemzés és FPL", "Oddsmozgás-nyomozó", "Odds Radar (60 perc)", "API-kapcsolat ellenőrzése", "Tippek naplója"])
-    if oldal == "Oddsmozgás-nyomozó":
-        from detective_ui import run
-        run()
+    oldal = st.sidebar.radio("Funkció", ["Gólpiaci elemzés és FPL", "Odds Radar (60 perc)", "Tippek naplója", "Korábbi 1X2 archívum", "API-kapcsolat ellenőrzése"])
+    if oldal == "Korábbi 1X2 archívum":
+        from detective_ui import archive_run
+        archive_run()
     elif oldal == "Odds Radar (60 perc)":
         from odds_radar_ui import run
         run()
