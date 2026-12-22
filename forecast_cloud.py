@@ -131,7 +131,7 @@ def evaluate(state):
             'means':{k:sum(r[k] for r in rows)/len(rows) for k in ('top1','top5','nll','brier')} if rows else {}}
 
 
-def evaluate_goals(state):
+def evaluate_goals(state, league=None):
     """New frozen goal forecasts only; do not score retrospectively derived legacy rows."""
     validate_state(state)
     latest = {e['payload']['prediction_hash']: e['payload'] for e in state['results']}
@@ -139,6 +139,8 @@ def evaluate_goals(state):
     pending = void = legacy = 0
     for entry in state['journal']['entries']:
         p = entry['payload']
+        if league is not None and p['fixture']['league'] != league:
+            continue
         if 'goal_probabilities' not in p:
             legacy += 1
             continue

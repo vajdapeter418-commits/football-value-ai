@@ -5,10 +5,17 @@ from datetime import datetime
 from urllib.request import Request, urlopen
 
 import streamlit as st
+from league_data import LEAGUES, source_url
 
 
-def feldolgozas(raw):
-    olvaso = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
+def feldolgozas(raw, liga="E0"):
+    if liga not in LEAGUES:
+        raise ValueError("Ismeretlen bajnokság.")
+    try:
+        body = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        body = raw.decode("cp1252")
+    olvaso = csv.DictReader(io.StringIO(body))
     mezok = {"Div", "Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG"}
 
     if not mezok.issubset(olvaso.fieldnames or []):
@@ -17,7 +24,7 @@ def feldolgozas(raw):
     meccsek = []
 
     for s in olvaso:
-        if s["Div"] != "E0" or not s["FTHG"] or not s["FTAG"]:
+        if s["Div"] != liga or not s["FTHG"] or not s["FTAG"]:
             continue
 
         h, v = int(s["FTHG"]), int(s["FTAG"])
@@ -25,7 +32,12 @@ def feldolgozas(raw):
         if min(h, v) < 0:
             raise ValueError("Érvénytelen gólszám.")
 
-        datum = datetime.strptime(s["Date"], "%d/%m/%Y").date()
+        try:
+            datum = datetime.strptime(s["Date"], "%d/%m/%Y").date()
+        except ValueError:
+            datum = datetime.strptime(s["Date"], "%d/%m/%y").date()
+        if not s["HomeTeam"] or not s["AwayTeam"] or s["HomeTeam"] == s["AwayTeam"]:
+            raise ValueError("Érvénytelen csapatnév.")
 
         meccsek.append(
             (s["HomeTeam"], s["AwayTeam"], h, v, datum)
@@ -204,8 +216,8 @@ def forma_mutatasa(meccsek, csapat):
 
 
 @st.cache_data(ttl=86400)
-def letoltes(kod):
-    url = f"https://www.football-data.co.uk/mmz4281/{kod}/E0.csv"
+def letoltes(kod, liga="E0"):
+    url = source_url(kod, liga)
 
     keres = Request(
         url,
@@ -213,7 +225,7 @@ def letoltes(kod):
     )
 
     with urlopen(keres, timeout=30) as valasz:
-        return feldolgozas(valasz.read())
+        return feldolgozas(valasz.read(), liga)
 
 
 def main():
@@ -221,25 +233,26 @@ def main():
 
     st.title("⚽ Football Value AI – Gól Radar")
     st.caption("Tét nélküli kutatás • Összes gól és BTTS • Rendes játékidő")
+    liga = st.selectbox("Bajnokság", list(LEAGUES), format_func=lambda code: LEAGUES[code].label)
     ideny = st.selectbox("Idény", ["2026/27", "2025/26"])
     kod = {"2026/27": "2627", "2025/26": "2526"}[ideny]
     try:
         with st.spinner("Adatok betöltése…"):
-            meccsek = letoltes(kod)
+            meccsek = letoltes(kod, liga)
     except Exception:
-        st.error("Az adatbetöltés sikertelen. Próbáld a másik idényt.")
-        return
+        st.error(f"{LEAGUES[liga].label}: az adatbetöltés sikertelen vagy kevés a befejezett mérkőzés. Próbáld a másik idényt vagy bajnokságot.")
+        return liga
 
     csapatok = sorted({t for m in meccsek for t in m[:2]})
-    st.caption(f"Premier League • {len(meccsek)} meccs • "
+    st.caption(f"{LEAGUES[liga].label} • {len(meccsek)} meccs • "
                f"{min(m[4] for m in meccsek):%Y.%m.%d.}–{max(m[4] for m in meccsek):%Y.%m.%d.}")
     elemzes, teszt = st.tabs(["Gólpiaci elemzés", "Gólpiaci visszateszt"])
 
     with elemzes:
-        st.info("Statisztikai becslés az idény eddig letöltött eredményeiből, nem élő xG vagy odds.")
+        st.info("Statisztikai becslés kizárólag a kiválasztott bajnokság és idény eredményeiből, nem élő xG vagy odds. Kupameccsekre nincs külön modell.")
         with st.form("goal_analysis"):
-            hazai = st.selectbox("Hazai csapat", csapatok)
-            vendeg = st.selectbox("Vendégcsapat", csapatok, index=min(1, len(csapatok)-1))
+            hazai = st.selectbox("Hazai csapat", csapatok, key=f"goal_home_{liga}_{kod}")
+            vendeg = st.selectbox("Vendégcsapat", csapatok, index=min(1, len(csapatok)-1), key=f"goal_away_{liga}_{kod}")
             indul = st.form_submit_button("Gólelemzés indítása", use_container_width=True)
         if indul:
             if hazai == vendeg:
@@ -268,7 +281,7 @@ def main():
                     forma_mutatasa(meccsek, vendeg)
 
     with teszt:
-        st.subheader("Időrendi gólpiaci visszateszt")
+        st.subheader(f"Időrendi gólpiaci visszateszt – {LEAGUES[liga].label}")
         st.write("Csak az adott nap előtti eredményekből becslünk. Legalább 60 ligameccs és 3 megfelelő hazai, illetve idegenbeli meccs szükséges.")
         if st.button("Visszateszt indítása", use_container_width=True):
             with st.spinner("Visszateszt…"):
@@ -285,7 +298,8 @@ def main():
 
     with st.expander("Módszer és korlátok"):
         st.write("Az eredeti, független Poisson-gólmodell változatlan. Az összes gól várható értéke a két gólátlag összege. A sérülések, kezdők és ellenfélerősség külön nincsenek modellezve. Korábbi mérkőzéshez csak az időrendi visszateszt eredménye tekinthető előzetes becslésnek.")
-    st.caption("Adatforrás: Football-Data.co.uk, legfeljebb 24 órás gyorsítótár.")
+    st.caption(f"Adatforrás: [Football-Data.co.uk – {liga}]({source_url(kod, liga)}), legfeljebb 24 órás gyorsítótár.")
+    return liga
 
 
 # FPL CSAPATHÍREK – a meglévő fájl legvégére másolandó
@@ -657,8 +671,8 @@ if __name__ == "__main__":
         from api_connection_ui import run
         run()
     else:
-        main()
-        fpl_panel()
+        if main() == "E0":
+            fpl_panel()
 
 
 

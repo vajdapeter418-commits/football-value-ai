@@ -4,15 +4,23 @@ Az alkalmazás aktív előrejelzései és Odds Radar gyűjtése a rendes játék
 gólpiacokra korlátozódnak: 1,5 / 2,5 / 3,5 / 4,5 alatt és felett, valamint
 BTTS igen/nem. Tét nélküli statisztikai kutatás; nem indít fogadást.
 
-- A Premier League Poisson-gólátlagok változatlanok. A gólpiaci előrejelzés és
-  időrendi Brier-visszateszt az összgólokat és BTTS-t méri, nem nyereséget.
+- A változatlan Poisson-modell 13 külön ligán, a 2026/27-es és 2025/26-os idényeken fut:
+  Premier League, Championship, Bundesliga, 2. Bundesliga, Serie A, Serie B,
+  La Liga, Segunda División, Ligue 1, Ligue 2, Eredivisie, Primeira Liga, Süper Lig.
+  A Football-Data CSV-k gyorsítótára a liga és idény alapján különül el.
+  A kiválasztott liga csapatlistája, gólátlagai és időrendi Brier-visszatesztje
+  nem használja más ligák eredményeit. Elégtelen/hiányzó adat esetén nincs becslés.
+  Kupasorozatok nincsenek külön modellezve; az FPL hírei kizárólag EPL esetén jelennek meg.
+  A visszateszt az összgólokat és BTTS-t méri, nem nyereséget.
 - A 60 perces Radar eseményenként a `totals,alternate_totals,btts` kulcsokat
   kéri. Legfeljebb 3 kredit/lekérés (a jelenlegi, legfeljebb 10 irodás konfigurációban),
   és változatlan napi 36 kredites saját plafon. Hiányzó piacot nem becsül.
 - A korábbi 1X2 nyomozó a felületen csak olvasható archívum lett.
   A korábbi kód, adatbázis-séma, mentett odds, időbélyeg és hash-lánc megmaradt.
-- Új Premier League gólpiaci előrejelzést a Radar meccsválasztója alatt lehet
-  rögzíteni. A régi naplóban az akkor nem rögzített gólpiaci esélyeket nem
+- Új gólpiaci előrejelzést a Radar meccsválasztója alatt lehet rögzíteni
+  a 13 támogatott liga esetében, ha a szolgáltató az adott mérkőzést listázza.
+  A napló rögzíti a liga azonosítóját, és ligánként mutat minőségmérést.
+  A régi naplóban az akkor nem rögzített gólpiaci esélyeket nem
   számoljuk bele utólag az új prospektív minőségmérésbe.
 - A 1X2 és pontos eredmény korábbi háttérfüggvényei és kompatibilitási mezői
   megmaradnak a régi napló és tesztek miatt; az új aktív felület ezeket nem ajánlja.

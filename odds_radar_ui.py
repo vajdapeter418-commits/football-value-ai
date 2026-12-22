@@ -163,11 +163,14 @@ def run():
     preferred=persisted["event_id"] if persisted and persisted["event_id"] in ids else ids[0]
     chosen=st.selectbox("Mérkőzés",ids,index=ids.index(preferred),format_func=labels.get,key="radar_match")
     selected=next(e for e in matches if e["id"]==chosen)
-    if selected["sport"] == "soccer_epl" and parse_time(selected["kickoff"]) > now():
-        with st.expander("Gólpiaci előrejelzés mentése (Premier League)"):
+    from league_data import LEAGUES, SPORT_TO_LEAGUE
+    goal_league = SPORT_TO_LEAGUE.get(selected["sport"])
+    if goal_league and parse_time(selected["kickoff"]) > now():
+        with st.expander(f"Gólpiaci előrejelzés mentése ({LEAGUES[goal_league].label})"):
             from forecast_journal_ui import capture_event
             capture_event({"id": selected["id"], "home_team": selected["home"],
-                           "away_team": selected["away"], "commence_time": selected["kickoff"]})
+                           "away_team": selected["away"], "commence_time": selected["kickoff"],
+                           "sport_key": selected["sport"]})
     intervals=[5,10,15]
     default_interval=(persisted["interval"]//60 if persisted and persisted["event_id"]==chosen else 15)
     interval_minutes=st.selectbox("Figyelési időköz",intervals,index=intervals.index(default_interval),

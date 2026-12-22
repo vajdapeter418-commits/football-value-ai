@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+from league_data import source_url as league_source_url
 
 
 def now():
@@ -59,7 +60,7 @@ class Journal:
             previous=current
         return previous
 
-    def capture(self,raw,*,fixture_id,home,away,season,kickoff,source_url):
+    def capture(self,raw,*,fixture_id,home,away,season,kickoff,source_url,league="E0"):
         # Baseline functions are imported unchanged from the actual main application.
         from streamlit_app import feldolgozas, becsles, goltabla, pontos_eredmenyek
         from goal_markets import probabilities
@@ -71,11 +72,11 @@ class Journal:
             raise ValueError('Kickoff outside selected season')
         if not isinstance(fixture_id,str) or not fixture_id.strip() or home==away:
             raise ValueError('Invalid fixture identity')
-        expected=f'https://www.football-data.co.uk/mmz4281/{year%100:02d}{(year+1)%100:02d}/E0.csv'
+        expected=league_source_url(f'{year%100:02d}{(year+1)%100:02d}',league)
         if source_url!=expected:raise ValueError('Unexpected season/source reference')
         if not isinstance(raw,bytes) or len(raw)>12*1024*1024:raise ValueError('Invalid CSV body')
         if kickoff<=captured+timedelta(minutes=5):raise ValueError('Forecast must precede kickoff by over five minutes')
-        matches=feldolgozas(raw)
+        matches=feldolgozas(raw,league)
         boundary=min(captured.date(),kickoff.date())
         history=sorted((m for m in matches if datetime(year,7,1).date()<=m[4]<boundary),
                        key=lambda m:(m[4],m[0],m[1]))
@@ -85,7 +86,7 @@ class Journal:
             raise ValueError('Insufficient history: 60 league, 3 home, 3 away required')
         p,lh,la,nh,na=becsles(history,home,away)
         stored_history=[[*m[:4],m[4].isoformat()] for m in history]
-        fixture={'league':'E0','season':season,'fixture_id':fixture_id.strip(),
+        fixture={'league':league,'season':season,'fixture_id':fixture_id.strip(),
                  'home':home,'away':away,'kickoff_utc':kickoff.isoformat()}
         payload={'version':'prospective-baseline-v1','fixture':fixture,
                  'observed_at':captured.isoformat(),'recorded_at':None,
@@ -112,8 +113,9 @@ class Journal:
             # Same provider fixture cannot be re-entered under a changed kickoff/team.
             for body, in self.db.execute('SELECT payload FROM forecast_journal'):
                 old=json.loads(body)['fixture']
-                if (old['league'],old['season'])==('E0',season) and (
-                        old['fixture_id']==fixture_id.strip() or (old['home'],old['away'])==(home,away)):
+                if old['fixture_id']==fixture_id.strip() or (
+                        (old['league'],old['season'])==(league,season)
+                        and (old['home'],old['away'])==(home,away)):
                     raise ValueError('Fixture already has a frozen forecast')
             hashed=digest({'previous_hash':previous,'payload':payload})
             self.db.execute('INSERT INTO forecast_journal(fixture_key,payload,previous_hash,entry_hash) VALUES(?,?,?,?)',
@@ -143,13 +145,14 @@ def main():
     capture=sub.add_parser('capture')
     for name in ('csv','fixture-id','home','away','season','kickoff','source-url'):
         capture.add_argument('--'+name,required=True)
+    capture.add_argument('--league',default='E0')
     export=sub.add_parser('export');export.add_argument('--output',required=True)
     sub.add_parser('verify')
     args=parser.parse_args();journal=Journal(args.db)
     try:
         if args.action=='capture':
             result=journal.capture(Path(args.csv).read_bytes(),fixture_id=args.fixture_id,
-                home=args.home,away=args.away,season=args.season,kickoff=args.kickoff,source_url=args.source_url)
+                home=args.home,away=args.away,season=args.season,kickoff=args.kickoff,source_url=args.source_url,league=args.league)
             print(canonical({'entry_hash':result['entry_hash'],'recorded_at':result['payload']['recorded_at']}))
         elif args.action=='export':
             if Path(args.output).resolve()==Path(args.db).resolve():
