@@ -112,6 +112,21 @@ csak az aktuálisan nyitott fázisra készít mintát. **Nincs elindított daemo
 de annak éles bekötése nem része az offline első szakasznak. Alvó szervernél kimarad
 az időablak; utólagos backfill nem jelölhető eredeti prospektív mintának.
 
+A privát tárolóban a mérkőzés JSON feltöltése után, az első ablak nyitása előtt
+végezd el az előregisztrációt. A T-5 választása ekkor végleges. A
+`goal_radar_registry` tárolja az időpontot és a fázislistát. A jelentés minden
+regisztrált meccset beszámít, a teljesen kimaradtakat is. A fázisok lefedettsége
+a rögzített és az adott fázisra regisztrált meccsek hányadosa. A modell
+lefedettsége a lezárt, értékelt T-15 minták aránya a teljes listán.
+A közelgő, nyitott és elmulasztott ablakok külön látszanak. Lezárt, kimaradt
+ablakhoz egyszer adható indok a `goal_radar_misses` naplóban. Ez nem csökkenti
+a nevezőt. A korábbi regisztrálatlan mintákat a jelentés külön számolja.
+
+A validálás a tárolt történettel újrafuttatja a becslőt. Csak az aktuális verzió,
+kódhash és a reprodukált gh és gv fogadható el. Más verziójú archívum olvasásához
+a hozzá tartozó kód szükséges. A walk-forward az azonos liga, idény, hazai és
+vendégcsapat, valamint UTC-kezdés ismétlődésekor az egész bemenetet elutasítja.
+
 Az új `goal_radar_snapshots` és `goal_radar_results` táblák a meglévő adapteren
 keresztül jönnek létre. Nincs meglévő séma átírás, törlés vagy adatok felülírása.
 A mentés a Radar meglévő `BEGIN IMMEDIATE` / PostgreSQL advisory lock mechanizmusát
@@ -128,7 +143,11 @@ láncvég-csonkolás nem bizonyítható. A payloadok nem tartalmaznak kapcsolati
 A `radar_quotes()` **csak olvas** a Radar meglévő observations táblájából.
 Csak ugyanazon esemény, kezdés, iroda, piac, capture és szolgáltatói timestamp teljes
 Over/Under párját fogadja el. Hiányzó/jövőbeli source_time, késői capture, vagy
-15 percnél régebbi forrás kizárás. A 15 perc operatív frissességi szabály.
+elavult adat kizárást jelent. Minden piaci forrásnál, a kézi és visszatesztelt
+oddsoknál is, időzónás forrásidő ≤ megfigyelés ≤ rögzítés szükséges.
+A forrásidő legnagyobb megengedett kora reggel 15, T-60 esetén 10, T-15 esetén
+5, T-5 esetén 2 perc. Ezek operatív határok. Kézi adatnál mindkét időt az
+operátor adja meg és igazolja, a rendszer az időrendet és a frissességet ellenőrzi.
 Nem nyúl az attempts/usage táblához, nem foglal kreditet és nem kerül meg limitet.
 Az eredeti napi 36 / kérésenként legfeljebb 3 kredites pilot működés változatlan.
 A reggeli piac hiányozhat, mert a meglévő Radar csak az utolsó órában gyűjt.

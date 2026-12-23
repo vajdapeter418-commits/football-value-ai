@@ -6,9 +6,17 @@ import json
 from datetime import timedelta
 
 from forecast_journal import canonical, digest, now, utc
-from .core import validate_snapshot
+from .core import fixture, match_key, text, validate_snapshot, windows
 
 SCHEMA = (
+    '''CREATE TABLE IF NOT EXISTS goal_radar_misses (
+        seq INTEGER UNIQUE NOT NULL, phase_key TEXT PRIMARY KEY,
+        payload TEXT NOT NULL, previous_hash TEXT UNIQUE NOT NULL,
+        entry_hash TEXT UNIQUE NOT NULL)''',
+    '''CREATE TABLE IF NOT EXISTS goal_radar_registry (
+        seq INTEGER UNIQUE NOT NULL, fixture_key TEXT PRIMARY KEY,
+        payload TEXT NOT NULL, previous_hash TEXT UNIQUE NOT NULL,
+        entry_hash TEXT UNIQUE NOT NULL)''',
     '''CREATE TABLE IF NOT EXISTS goal_radar_snapshots (
         seq INTEGER UNIQUE NOT NULL, snapshot_key TEXT PRIMARY KEY,
         payload TEXT NOT NULL, recorded_at TEXT NOT NULL,
@@ -46,12 +54,66 @@ class SnapshotStore:
                 key = digest({'fixture': identity(p['fixture']), 'stage': p['stage']})
                 if key != row['snapshot_key']:
                     raise ValueError('Hibás pillanatkép-azonosító')
+            elif table == 'goal_radar_misses':
+                if digest({'fixture': identity(p['fixture']), 'stage': p['stage']}) != row['phase_key']:
+                    raise ValueError('Hibás fázisazonosító')
             elif identity(p['fixture']) != row['fixture_key']:
                 raise ValueError('Hibás eredményazonosító')
             if row['seq'] != seq or row['previous_hash'] != previous or row['entry_hash'] != digest(material):
                 raise ValueError('Sérült GOAL RADAR hash-lánc')
             previous = row['entry_hash']
         return previous, rows
+
+    def register(self, fx, *, include_t5=False, clock=now):
+        fx = fixture(fx)
+        with self.backend.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            previous, rows = self._verify(db, 'goal_radar_registry')
+            registered = utc(clock())
+            stages = windows(fx['kickoff'], include_t5)
+            if registered >= min(start for start, end in stages.values()):
+                raise ValueError('A regisztráció az első fázis előtt lezárul')
+            for row in rows:
+                other = json.loads(row['payload'])['fixture']
+                if identity(other) == identity(fx) or match_key(other) == match_key(fx):
+                    raise ValueError('Már regisztrált mérkőzés')
+            payload = {'fixture': fx, 'registered_at': registered.isoformat(), 'stages': list(stages)}
+            hashed = digest({'previous_hash': previous, 'payload': payload})
+            db.execute('INSERT INTO goal_radar_registry VALUES (?,?,?,?,?)',
+                       (len(rows)+1, identity(fx), canonical(payload), previous, hashed))
+
+    def registrations(self):
+        with self.backend.connect() as db:
+            _, rows = self._verify(db, 'goal_radar_registry')
+            plans = [json.loads(row['payload']) for row in rows]
+            by_id = {identity(p['fixture']): p for p in plans}
+            _, misses = self._verify(db, 'goal_radar_misses')
+            for row in misses:
+                note = json.loads(row['payload'])
+                plan = by_id[identity(note['fixture'])]
+                plan.setdefault('misses', {})[note['stage']] = note
+            return plans
+
+    def explain_miss(self, fx, stage, reason, *, clock=now):
+        fx = fixture(fx)
+        with self.backend.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            _, rows = self._verify(db, 'goal_radar_registry')
+            plan = next((json.loads(r['payload']) for r in rows if r['fixture_key'] == identity(fx)), None)
+            recorded = utc(clock())
+            if (not plan or plan['fixture'] != fx or stage not in plan['stages']
+                    or recorded < windows(fx['kickoff'], True)[stage][1]):
+                raise ValueError('Csak lezárt, regisztrált fázis indokolható')
+            _, saved = self._verify(db, 'goal_radar_snapshots')
+            key = digest({'fixture': identity(fx), 'stage': stage})
+            previous, notes = self._verify(db, 'goal_radar_misses')
+            if any(r['snapshot_key'] == key for r in saved) or any(r['phase_key'] == key for r in notes):
+                raise ValueError('Már rögzített fázis vagy indok')
+            payload = {'fixture': fx, 'stage': stage, 'reason': text(reason),
+                       'recorded_at': recorded.isoformat()}
+            hashed = digest({'previous_hash': previous, 'payload': payload})
+            db.execute('INSERT INTO goal_radar_misses VALUES (?,?,?,?,?)',
+                       (len(notes)+1, key, canonical(payload), previous, hashed))
 
     def save(self, body, clock=now):
         validate_snapshot(body)
@@ -62,6 +124,12 @@ class SnapshotStore:
             previous, rows = self._verify(db, 'goal_radar_snapshots')
             recorded = utc(clock())
             if body['dataset_kind'] == 'prospective':
+                _, registry = self._verify(db, 'goal_radar_registry')
+                plan = next((json.loads(r['payload']) for r in registry
+                             if r['fixture_key'] == identity(body['fixture'])), None)
+                if (not plan or plan['fixture'] != body['fixture'] or body['stage'] not in plan['stages']
+                        or utc(plan['registered_at']) >= captured):
+                    raise ValueError('Nincs egyező előzetes regisztráció')
                 if not captured <= recorded <= captured + timedelta(seconds=30) or recorded >= utc(body['fixture']['kickoff']):
                     raise ValueError('Visszadátumozott vagy későn mentett prospektív minta')
                 from .core import stage_open
@@ -71,7 +139,7 @@ class SnapshotStore:
             for row in rows:
                 old = json.loads(row['payload'])
                 a, b = old['fixture'], body['fixture']
-                if (a['league'],a['season'],a['home'],a['away'],a['kickoff']) == (b['league'],b['season'],b['home'],b['away'],b['kickoff']) and a['id'] != b['id']:
+                if match_key(a) == match_key(b) and a['id'] != b['id']:
                     raise ValueError('Ugyanaz a mérkőzés más azonosítóval már szerepel')
                 if identity(old['fixture']) == identity(body['fixture']):
                     if old['fixture'] != body['fixture']:

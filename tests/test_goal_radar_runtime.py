@@ -32,3 +32,12 @@ class GoalRadarRuntimeTests(unittest.TestCase):
             app.radio[0].set_value('Meglévő privát tároló').run(timeout=20)
             self.assertFalse(app.exception)
             self.assertFalse(any('snapshot' in b.label for b in app.button))
+
+    def test_manual_quote_does_not_inherit_capture_time(self):
+        app = AppTest.from_file(str(Path(__file__).parents[1]/'goal_radar_app.py')).run(timeout=20)
+        next(c for c in app.checkbox if c.label.startswith('Kézzel')).check().run(timeout=20)
+        fields = [t for t in app.text_input if t.label.startswith('Odds ')]
+        self.assertEqual([t.value for t in fields], ['', ''])
+        app.button[0].click().run(timeout=20)
+        self.assertFalse(app.exception)
+        self.assertTrue(any('Hiányzó piaci időbélyeg' in e.value for e in app.error))

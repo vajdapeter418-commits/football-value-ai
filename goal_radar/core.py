@@ -1,5 +1,5 @@
 """Immutable point-in-time research payloads; no provider client or network I/O."""
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 import math
 from zoneinfo import ZoneInfo
 
@@ -62,12 +62,26 @@ def provenance(value, cutoff):
             'observed_at': observed.isoformat(), 'available_at': available.isoformat()}
 
 
+MAX_AGE_MINUTES = {'morning': 15, 'T-60': 10, 'T-15': 5, 'T-5': 2}
+
+
+def match_key(fx):
+    return tuple(fx[k] for k in ('league', 'season', 'home', 'away', 'kickoff'))
+
+
 def market_forecast(value, fx, cutoff):
+    stage = next((s for s in STAGES if stage_open(fx['kickoff'], cutoff, s, True)), None)
+    if stage is None:
+        raise ValueError('Piaci adat fázison kívül')
+    if not value.get('observed_at') or not value.get('available_at'):
+        raise ValueError('Hiányzó piaci időbélyeg')
     if value.get('fixture_id') != fx['id'] or utc(value['kickoff']) != utc(fx['kickoff']):
         raise ValueError('Más mérkőzés vagy megváltozott kezdés')
     if value.get('line') != 2.5 or value.get('period') != 'regulation':
         raise ValueError('Csak rendes játékidős Over/Under 2.5')
     p = provenance(value, cutoff)
+    if utc(cutoff) - utc(p['available_at']) > timedelta(minutes=MAX_AGE_MINUTES[stage]):
+        raise ValueError('Elavult piaci adat')
     return {**p, **no_vig(value['over_odds'], value['under_odds']),
             'book': text(value['book']), 'fixture_id': fx['id'], 'kickoff': fx['kickoff'],
             'line': 2.5, 'period': 'regulation',
@@ -109,7 +123,7 @@ def snapshot(*, fx, stage, captured, history, history_source, dataset_kind='offl
                           'usage': 'context_only_not_weighted'}
     body = {'version': VERSION, 'dataset_kind': dataset_kind, 'fixture': fx, 'stage': stage,
             'captured_at': captured.isoformat(), 'history_source': source, 'statistical': model,
-            'market': market_forecast(market, fx, captured) if market else None,
+            'market': market_forecast(market, fx, captured) if market is not None else None,
             'external_ai': ai_forecast(external_ai, fx, captured) if external_ai else None,
             'features': features, 'combined_forecast': None,
             'policy': 'no_fitted_weights_or_validated_thresholds; no_bets_or_transfers'}
@@ -143,7 +157,12 @@ def validate_snapshot(body):
         raise ValueError('Eltérő liga-referencia')
     if model['counts'] != counts or min(counts[1:]) < 3:
         raise ValueError('Eltérő vagy elégtelen mintaméret')
-    if body['market']:
+    past = [(*r[:4], date.fromisoformat(r[4])) for r in history]
+    replay = predict(past, fx['home'], fx['away'], t)
+    for field in ('model_version', 'model_code_hash', 'history_hash', 'gh', 'gv'):
+        if model.get(field) != replay[field]:
+            raise ValueError(f'Nem reprodukálható modelladat: {field}')
+    if body['market'] is not None:
         normalized = market_forecast(body['market'], fx, t)
         if normalized != body['market']:
             raise ValueError('Módosított piaci előrejelzés')

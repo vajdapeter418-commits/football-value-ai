@@ -23,6 +23,74 @@ FIXTURES=Path(__file__).parent/'fixtures'/'goal_radar'
 
 
 class GoalRadarTests(unittest.TestCase):
+    def test_replay_rejects_consistent_forgery_and_unknown_model(self):
+        from goal_radar.core import validate_snapshot
+        body = self.body()
+        model = body['statistical']
+        gh = model['gh'] + 0.1
+        model.update(gh=gh, **totals(gh, model['gv']))
+        with self.assertRaisesRegex(ValueError, 'gh'):
+            validate_snapshot(body)
+        for key in ('model_version', 'model_code_hash', 'gv'):
+            body = self.body()
+            model = body['statistical']
+            if key == 'gv':
+                model['gv'] += 0.1
+                model.update(totals(model['gh'], model['gv']))
+            else:
+                model[key] = 'unknown'
+            with self.assertRaisesRegex(ValueError, key):
+                validate_snapshot(body)
+
+    def test_walk_forward_rejects_alias_before_training_or_scoring(self):
+        records = self.data['records'][:65]
+        for index in (0, -1):
+            alias = deepcopy(records[index])
+            alias['fixture']['id'] = 'another-id'
+            with self.assertRaisesRegex(ValueError, 'Duplikált'):
+                walk_forward(records + [alias])
+
+    def test_market_age_limits_apply_to_source_even_after_recent_observation(self):
+        for stage, minutes in [('morning', 15), ('T-60', 10), ('T-15', 5), ('T-5', 2)]:
+            cutoff = windows(self.k, True)[stage][0]
+            for source in ('manual_operator_input', 'existing_odds_radar', 'import'):
+                q = self.quote(source=source, observed_at=cutoff.isoformat(),
+                               available_at=(cutoff-timedelta(minutes=minutes)).isoformat())
+                market_forecast(q, self.fx, cutoff)
+                q['available_at'] = (cutoff-timedelta(minutes=minutes, seconds=1)).isoformat()
+                with self.assertRaisesRegex(ValueError, 'Elavult'):
+                    market_forecast(q, self.fx, cutoff)
+        for stamp in ('', None, '2026-01-01T10:00:00'):
+            with self.assertRaises(ValueError):
+                self.body(market=self.quote(source='manual_operator_input', observed_at=stamp))
+
+    def test_registry_counts_missing_matches_and_freezes_phases(self):
+        early = self.k - timedelta(days=1)
+        with self.assertRaises(ValueError):
+            self.store.register(self.fx, clock=lambda:self.t)
+        self.store.register(self.fx, clock=lambda:early)
+        with self.assertRaises(ValueError):
+            self.store.register(dict(self.fx, id='alias'), clock=lambda:early)
+        other = dict(self.fx, id='second', home='Other')
+        self.store.register(other, include_t5=True, clock=lambda:early)
+        self.store.save(self.body(dataset_kind='prospective'), clock=lambda:self.t)
+        report = prospective_report(self.store.snapshots(), [], self.store.registrations(),
+                                    clock=lambda:self.k)
+        self.assertEqual(report['eligible'], 2)
+        self.assertEqual(report['phase_coverage']['T-15']['coverage'], .5)
+        self.assertEqual(report['phase_coverage']['T-5']['missed'], 1)
+        self.assertEqual(report['skipped'], {'missed_T-15': 1, 'pending_result': 1})
+        self.assertEqual(sum(p['reason']=='no_snapshot_in_window' for p in report['phases']), 6)
+        with self.assertRaises(ValueError):
+            self.store.explain_miss(self.fx, 'T-15', 'invalid', clock=lambda:self.k)
+        self.store.explain_miss(other, 'T-15', 'postponed', clock=lambda:self.k)
+        with self.assertRaises(ValueError):
+            self.store.explain_miss(other, 'T-15', 'changed', clock=lambda:self.k)
+        updated = prospective_report(self.store.snapshots(), [], self.store.registrations(),
+                                     clock=lambda:self.k)
+        self.assertIn('postponed', [p['reason'] for p in updated['phases']])
+        self.assertEqual(updated['phase_coverage'], report['phase_coverage'])
+
     @classmethod
     def setUpClass(cls):
         cls.app=load_app()
@@ -127,14 +195,16 @@ class GoalRadarTests(unittest.TestCase):
 
     def test_prospective_clock_and_demo_not_counted(self):
         b=self.body(dataset_kind='prospective')
+        with self.assertRaises(ValueError):self.store.save(b,clock=lambda:self.t)
+        self.store.register(self.fx,clock=lambda:self.k-timedelta(days=1))
         with self.assertRaises(ValueError):self.store.save(b,clock=lambda:self.t+timedelta(minutes=2))
         self.store.save(b,clock=lambda:self.t)
-        self.assertEqual(prospective_report(self.store.snapshots(),[])['eligible'],1)
-        self.assertEqual(prospective_report(self.store.snapshots(),[])['evaluated'],0)
+        self.assertEqual(prospective_report(self.store.snapshots(),[],self.store.registrations())['eligible'],1)
+        self.assertEqual(prospective_report(self.store.snapshots(),[],self.store.registrations())['evaluated'],0)
         final=self.k+timedelta(hours=2)
         self.store.settle(self.fx,home_goals=2,away_goals=1,final_at=final,
                           source='manual_test',reference='synthetic final',clock=lambda:final)
-        r=prospective_report(self.store.snapshots(),self.store.results())
+        r=prospective_report(self.store.snapshots(),self.store.results(),self.store.registrations())
         self.assertEqual(r['evaluated'],1)
         self.assertFalse(r['first_review_reached'])
         with self.assertRaises(ValueError):
@@ -261,6 +331,8 @@ class GoalRadarPostgresTests(unittest.TestCase):
             self.assertEqual(store.snapshots(),[])
             data=json.loads((FIXTURES/'synthetic.json').read_text())
             fx=data['fixture'];k=datetime.fromisoformat(fx['kickoff'])
+            store.register(fx, clock=lambda:k-timedelta(days=1))
+            self.assertEqual(len(store.registrations()), 1)
             t=k-timedelta(minutes=14)
             source={'source':'synthetic_test','reference':'offline_only', 'verified':True,
                     'observed_at':t.isoformat(),'available_at':t.isoformat()}

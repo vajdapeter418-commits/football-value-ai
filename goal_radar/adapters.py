@@ -22,7 +22,10 @@ def radar_quotes(backend, fx, cutoff, max_age=timedelta(minutes=15)):
     for r in rows:
         if r['market'] not in ('Gól 2.5', 'Gól 2.5 (alternatív)') or not r['source_time']:
             continue
-        captured, source = utc(r['captured']), utc(r['source_time'])
+        try:
+            captured, source = utc(r['captured']), utc(r['source_time'])
+        except (ValueError, TypeError, OverflowError):
+            continue
         if not source <= captured <= cutoff or cutoff-source > max_age or utc(r['kickoff']) != utc(fx['kickoff']):
             continue
         if captured >= utc(fx['kickoff']):

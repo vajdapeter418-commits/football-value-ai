@@ -88,18 +88,25 @@ def run():
                     return
         raw_file=st.file_uploader('Korábbi eredmények CSV',type=['csv'])
         fx_file=st.file_uploader('Mérkőzésazonosság JSON',type=['json'])
-        if raw_file and fx_file:
-            raw=raw_file.getvalue()
+        if fx_file:
+            raw=raw_file.getvalue() if raw_file else None
             try:fx=fixture(json_file(fx_file))
             except (ValueError,KeyError,TypeError):
                 st.error('Érvénytelen mérkőzés-JSON. A mezőket lásd a dokumentációban.')
                 return
     tabs=st.tabs(['Pillanatkép','Walk-forward teszt','Prospektív napló'])
     with tabs[0]:
+        include_t5=st.checkbox('Opcionális T-5 fázis') if fx else False
+        if fx and mode=='Meglévő privát tároló':
+            if store and st.button('Előregisztráció az első fázis előtt'):
+                try:
+                    store.register(fx, include_t5=include_t5)
+                    st.success('Mérkőzés előregisztrálva.')
+                except ValueError as exc:
+                    st.error(str(exc))
         if fx is None or raw is None:
             st.info('Válassz offline demót, vagy töltsd fel a mérkőzést és a CSV-t.')
         else:
-            include_t5=st.checkbox('Opcionális T-5 fázis')
             stage=st.selectbox('Pillanatkép fázisa',list(STAGES if include_t5 else STAGES[:-1]))
             if mode=='Meglévő privát tároló':
                 captured=datetime.now(timezone.utc)
@@ -117,14 +124,16 @@ def run():
                 over=st.number_input('Over 2.5 odds',min_value=1.01,value=1.90)
                 under=st.number_input('Under 2.5 odds',min_value=1.01,value=1.90)
                 book=st.text_input('Fogadóiroda',value='DEMO' if demo else '')
+                observed=st.text_input('Odds megfigyelése (ISO 8601, időzónával)')
+                available=st.text_input('Odds forrásideje (ISO 8601, időzónával)')
                 market={'fixture_id':fx['id'],'kickoff':fx['kickoff'],'book':book,
                         'line':2.5,'period':'regulation','over_odds':over,'under_odds':under,
                         'source':'manual_operator_input','reference':book,
-                        'verified':attested,'observed_at':captured.isoformat(),'available_at':captured.isoformat()}
+                        'verified':attested,'observed_at':observed,'available_at':available}
             if store and mode=='Meglévő privát tároló' and st.checkbox('Meglévő Odds Radar-archívum olvasása – új API-hívás nélkül'):
                 quotes=radar_quotes(store.backend,fx,captured)
                 if quotes:
-                    chosen=st.selectbox('Egyező, legfeljebb 15 perces iroda',list(range(len(quotes))),format_func=lambda i:quotes[i]['book'])
+                    chosen=st.selectbox('A fázis frissességi feltételének megfelelő iroda',list(range(len(quotes))),format_func=lambda i:quotes[i]['book'])
                     market=quotes[chosen]
                 else:st.info('Nincs teljes, időben elérhető, egyező Over/Under pár. Nem keverünk irodákat vagy időbélyegeket.')
             ai_file=st.file_uploader('Külső AI-előrejelzés JSON (opcionális)',type=['json'])
@@ -187,8 +196,22 @@ def run():
         if store:
             try:
                 saved=store.snapshots()
-                report_ui(prospective_report(saved,store.results()))
-                st.download_button('Hash-láncos napló exportja',canonical({'snapshots':saved,'results':store.results()}),file_name='goal-radar-journal.json')
+                registry=store.registrations()
+                report=prospective_report(saved,store.results(),registry)
+                report_ui(report)
+                if registry:
+                    st.json(report['phase_coverage'])
+                    st.dataframe(report['phases'])
+                    missed = [p for p in report['phases'] if p['status']=='missed' and not p['reason_at']]
+                    if missed and not demo:
+                        index=st.selectbox('Kimaradt fázis', range(len(missed)),
+                            format_func=lambda i: f"{missed[i]['fixture']['id']} · {missed[i]['stage']}")
+                        reason=st.text_input('Kimaradás vagy kizárás oka')
+                        if st.button('Indok végleges mentése'):
+                            phase=missed[index]
+                            store.explain_miss(phase['fixture'], phase['stage'], reason)
+                            st.rerun()
+                st.download_button('Hash-láncos napló exportja',canonical({'registrations':registry,'report':report,'snapshots':saved,'results':store.results()}),file_name='goal-radar-journal.json')
                 with st.expander('Végleges eredmény kézi rögzítése'):
                     options={e['entry_hash']:e['payload']['fixture'] for e in saved}
                     if options:
