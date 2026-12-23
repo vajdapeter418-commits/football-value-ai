@@ -259,5 +259,27 @@ class GoalRadarPostgresTests(unittest.TestCase):
             self.addCleanup(backend.pool.close)
             store=SnapshotStore(backend)
             self.assertEqual(store.snapshots(),[])
+            data=json.loads((FIXTURES/'synthetic.json').read_text())
+            fx=data['fixture'];k=datetime.fromisoformat(fx['kickoff'])
+            t=k-timedelta(minutes=14)
+            source={'source':'synthetic_test','reference':'offline_only', 'verified':True,
+                    'observed_at':t.isoformat(),'available_at':t.isoformat()}
+            history=load_history((FIXTURES/'synthetic_history.csv').read_bytes(),'E0')
+            body=snapshot(fx=fx,stage='T-15',captured=t,history=history,
+                          history_source=source,estimate=load_app().becsles)
+            # Both appends use distinct pooled PostgreSQL transactions.
+            with ThreadPoolExecutor(2) as pool:
+                status=list(pool.map(lambda _:store.save(body)['status'],range(2)))
+            self.assertCountEqual(status,['saved','duplicate'])
+            restored=SnapshotStore(backend)
+            self.assertEqual(restored.snapshots()[0]['payload'],body)
+            final=k+timedelta(hours=2)
+            restored.settle(fx,home_goals=2,away_goals=1,final_at=final,
+                            source='synthetic_test',reference='offline_only',clock=lambda:final)
+            self.assertEqual(len(store.results()),1)
+            self.assertEqual(prospective_report(store.snapshots(),store.results())['eligible'],0)
+            with self.assertRaises(ValueError):
+                restored.settle(fx,home_goals=2,away_goals=1,final_at=final,
+                                source='synthetic_test',reference='offline_only',clock=lambda:final)
             with backend.connect() as db:
                 self.assertEqual(db.execute('SELECT COUNT(*) AS n FROM usage').fetchone()['n'],0)

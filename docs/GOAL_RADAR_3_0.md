@@ -206,3 +206,18 @@ python -m unittest discover -s tests -v
 - Következő kapu: CI/AppTest/helyi PostgreSQL, majd külön jóváhagyott,
   ellenőrzött forrásokból végzett 300–500 mérkőzéses prospektív adatgyűjtés.
   Súlyozás és modellmódosítás csak külön, időrendben elkülönített teszt alapján.
+
+## Teljes függőséges CI-eredmény
+
+A kezdeti commit GitHub Actions futása valódi Streamlit/psycopg/pgserver
+függőségekkel **123/123 sikeres teszt, 0 skip** eredménnyel végződött:
+https://github.com/vajdapeter418-commits/football-value-ai/actions/runs/51432591058
+
+A helyi függőséghiány továbbra is fennáll; a fenti helyi korlátok nem jelentik azt,
+hogy a CI is kihagyta az AppTest/PostgreSQL teszteket. A CI új AppTestje ellenőrzi
+a demó megjelenését és számítását hálózati hívás nélkül, valamint a privát mód
+jelszavas kapuját. Az új PostgreSQL-tesztet a következő commit bővíti fagyasztott
+payload mentés/visszaolvasás, konkurens idempotencia és eredményrögzítés próbával.
+A végső PR CI-futása e bővítés után is ellenőrizendő. Tényleges 360px böngészős
+vizsgálat, éles PostgreSQL/TLS roundtrip, host-ütemező és prospektív éles adatgyűjtés
+nem történt. A CI eldobható PostgreSQL-je nem az éles TLS-kapcsolat tesztje.
