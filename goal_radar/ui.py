@@ -37,31 +37,90 @@ def private_store(fingerprint, _url, _legacy):
     return SnapshotStore(CloudStore(_url, _legacy))
 
 
+def mobile_layout():
+    st.html("""
+    <style>
+    .gr-table {width:100%; table-layout:fixed; font-size:0.875rem}
+    .gr-table th, .gr-table td {padding:6px 3px; text-align:right; overflow-wrap:anywhere}
+    .gr-table th:first-child, .gr-table td:first-child {text-align:left; width:33%}
+    .gr-table tr {border-bottom:1px solid #90909055}
+    @media (max-width: 600px) {
+      .stMainBlockContainer {padding:4rem 1rem 2rem}
+      .stMain h1 {font-size:clamp(1.35rem,6.6vw,1.9rem)}
+      .stMain h2, .stMain h3 {font-size:1.2rem}
+      .stMain p, .stMain small {overflow-wrap:anywhere}
+      .stMain [role=tablist] {gap:4px}
+      .stMain [role=tab] {flex:1; min-height:46px}
+      .stMain [role=tab] p {font-size:0.85rem}
+      .stMain button, .stMain [role=radiogroup] label, .stMain .stCheckbox label,
+      .stMain [data-baseweb=select] > div {min-height:44px}
+      .stMain .stButton button, .stMain .stDownloadButton button {width:100%; white-space:normal}
+      .stMain input {font-size:16px}
+    }
+    </style>
+    """)
+
+
+def compact_table(headers, rows):
+    from html import escape
+    def cells(tag, values):
+        return ''.join(f'<{tag}>{escape(str(v))}</{tag}>' for v in values)
+    body = ''.join(f"<tr>{cells('td', row)}</tr>" for row in rows)
+    st.html(f"""<table class="gr-table"><thead><tr>{cells('th', headers)}</tr></thead>
+                <tbody>{body}</tbody></table>""")
+
+
 def report_ui(report):
     st.metric('Kiértékelt mérkőzések', report['evaluated'])
-    st.caption(f"Modell-lefedettség: {report['model_coverage']:.1%} · Kimaradások: {report['skipped']}")
-    if report.get('league_coverage'):st.write('Ligánkénti lefedettség',report['league_coverage'])
-    labels={'statistical':'Statisztikai modell','league_baseline':'Liga-referencia',
-            'market':'Árrésmentes piac','external_ai':'Importált külső AI'}
+    st.caption(f"Modell-lefedettség: {report['model_coverage']:.1%} · Összesen: {report['eligible']}")
+    if report['skipped']:
+        reasons={'insufficient_history':'Kevés előzmény','unverified_result':'Nem igazolt eredmény',
+                 'missed_T-15':'Kimaradt T-15','pending_result':'Függő eredmény','pending_T-15':'T-15 még hátravan'}
+        for key,count in report['skipped'].items():
+            if count:
+                st.caption(f'{reasons.get(key,key)} · {count} mérkőzés')
+    if report.get('league_coverage'):
+        compact_table(['Liga','Összes','Értékelt'], [(k,v['eligible'],v['evaluated'])
+                      for k,v in report['league_coverage'].items()])
+    labels={'statistical':'Modell','league_baseline':'Ligaátlag','market':'Piac','external_ai':'Külső AI'}
+    if not report['evaluated']:
+        return
     for scope,group in [('Összes liga',report['overall']), *report['by_league'].items()]:
         st.subheader(scope)
-        st.dataframe([{'Forrás':labels[k], 'N':v['n'], 'Brier':v['brier'],
-                       'Log loss':v['log_loss'], 'ECE':v['ece'], 'Lefedettség':v['coverage']}
-                      for k,v in group.items() if k in labels],hide_index=True,use_container_width=True)
+        compact_table(['Forrás','N','Brier','Arány'], [
+            (label, group[k]['n'], f"{group[k]['brier']:.3f}" if group[k]['n'] else '–',
+             f"{group[k]['coverage']:.0%}") for k,label in labels.items()])
         pair=group['market_paired']
-        st.caption(f"Azonos piaci mintán: N={pair['market']['n']}; modell Brier={pair['model']['brier']}; piac Brier={pair['market']['brier']}")
-    with st.expander('Kalibráció: 10 előre rögzített valószínűségi sáv'):
-        for k in labels:
-            st.write(labels[k])
-            st.dataframe(report['overall'][k]['calibration'],hide_index=True,use_container_width=True)
-    st.warning('Nincs igazolt modell-súly, küszöb vagy profit. A kis elemszámú kalibráció bizonytalan. Az offline minták nem számítanak prospektív teljesítésnek.')
+        if pair['market']['n']:
+            st.caption(f"Azonos piaci mintán N={pair['market']['n']} · Modell Brier {pair['model']['brier']:.3f} · Piac {pair['market']['brier']:.3f}")
+        with st.expander(f'Log loss és ECE · {scope}'):
+            compact_table(['Forrás','Log loss','ECE'], [
+                (label,f"{group[k]['log_loss']:.4f}",f"{group[k]['ece']:.4f}")
+                for k,label in labels.items() if group[k]['n']])
+    st.subheader('Over 2,5 · kalibráció')
+    st.caption('A modell becslése és a tényleges arány a nem üres valószínűségi sávokban.')
+    import pandas as pd
+    bins=report['overall']['statistical']['calibration']
+    chart=pd.DataFrame([{'Sáv':f"{v['lower']:.0%}–{v['upper']:.0%}",
+                         'Becsült':v['predicted'], 'Tény':v['observed']} for v in bins])
+    st.bar_chart(chart,x='Sáv',y=['Becsült','Tény'],stack=False,height=250)
+    with st.expander('Kalibrációs táblázatok'):
+        for k,label in labels.items():
+            values=report['overall'][k]['calibration']
+            if values:
+                st.write(label)
+                compact_table(['Sáv','N','Becsült','Tény'], [
+                    (f"{v['lower']:.0%}–{v['upper']:.0%}",v['n'],f"{v['predicted']:.1%}",f"{v['observed']:.1%}")
+                    for v in values])
+    st.warning('Nincs igazolt modell-súly, küszöb vagy profit. Az offline minták nem számítanak prospektív teljesítésnek.')
 
 
-def run():
+def run(*, preview=False):
     st.set_page_config(page_title='GOAL RADAR 3.0',page_icon='⚽',layout='centered')
+    mobile_layout()
     st.title('⚽ GOAL RADAR 3.0')
     st.caption('Kizárólag tét nélküli Over/Under 2.5 kutatás · 0 éles API-hívás')
-    mode=st.radio('Adatmód',['Offline demó','Offline fájlimport','Meglévő privát tároló'])
+    mode='Offline demó' if preview else st.radio('Adatmód',['Offline demó','Offline fájlimport','Meglévő privát tároló'])
     demo=mode=='Offline demó'
     data=json.loads((DEMO/'synthetic.json').read_text())
     raw=(DEMO/'synthetic_history.csv').read_bytes() if demo else None
@@ -94,7 +153,7 @@ def run():
             except (ValueError,KeyError,TypeError):
                 st.error('Érvénytelen mérkőzés-JSON. A mezőket lásd a dokumentációban.')
                 return
-    tabs=st.tabs(['Pillanatkép','Walk-forward teszt','Prospektív napló'])
+    tabs=st.tabs(['Pillanatkép','Visszateszt','Tesztnapló' if demo else 'Napló'])
     with tabs[0]:
         include_t5=st.checkbox('Opcionális T-5 fázis') if fx else False
         if fx and mode=='Meglévő privát tároló':
@@ -107,7 +166,8 @@ def run():
         if fx is None or raw is None:
             st.info('Válassz offline demót, vagy töltsd fel a mérkőzést és a CSV-t.')
         else:
-            stage=st.selectbox('Pillanatkép fázisa',list(STAGES if include_t5 else STAGES[:-1]))
+            stage=st.selectbox('Pillanatkép fázisa',list(STAGES if include_t5 else STAGES[:-1]),
+                               format_func=lambda v: 'Reggel' if v=='morning' else v)
             if mode=='Meglévő privát tároló':
                 captured=datetime.now(timezone.utc)
                 kind='prospective'
@@ -117,10 +177,10 @@ def run():
             st.write(f"{fx['home']} – {fx['away']} · {fx['league']} · {fx['season']}")
             st.caption(f"Rögzítési idő: {captured.isoformat()} · Kezdés: {fx['kickoff']}")
             st.caption('Reggel: Budapest 08:00–08:15; T-60 és T-15: az adott perc után 5 perc; T-5: kezdésig. Kimaradt fázist nem pótolunk visszamenőleg. Nincs automatikus háttérütemező.')
-            source_ref=st.text_input('Eredményadatok forrása / hivatkozása',value='synthetic_offline_fixture' if demo else '')
-            attested=st.checkbox('Ellenőriztem, hogy a feltöltött adatok a rögzítési időben elérhetők voltak.',value=demo)
+            source_ref='synthetic_offline_fixture' if preview else st.text_input('Eredményadatok forrása / hivatkozása',value='synthetic_offline_fixture' if demo else '')
+            attested=preview or st.checkbox('Ellenőriztem, hogy a feltöltött adatok a rögzítési időben elérhetők voltak.',value=demo)
             market=None
-            if st.checkbox('Kézzel rögzített piaci O/U 2.5 oddsok'):
+            if not preview and st.checkbox('Kézzel rögzített piaci O/U 2.5 oddsok'):
                 over=st.number_input('Over 2.5 odds',min_value=1.01,value=1.90)
                 under=st.number_input('Under 2.5 odds',min_value=1.01,value=1.90)
                 book=st.text_input('Fogadóiroda',value='DEMO' if demo else '')
@@ -136,9 +196,10 @@ def run():
                     chosen=st.selectbox('A fázis frissességi feltételének megfelelő iroda',list(range(len(quotes))),format_func=lambda i:quotes[i]['book'])
                     market=quotes[chosen]
                 else:st.info('Nincs teljes, időben elérhető, egyező Over/Under pár. Nem keverünk irodákat vagy időbélyegeket.')
-            ai_file=st.file_uploader('Külső AI-előrejelzés JSON (opcionális)',type=['json'])
-            evidence_file=st.file_uploader('Ellenőrzött kiegészítő adatok JSON (opcionális)',type=['json'])
-            st.caption('AI-előrejelzést nem generálunk és Szikrát nem szimuláljuk. xG/xGA, forma, kezdő, motiváció és taktika csak forrásolt kontextus; hiányuk hiány marad.')
+            ai_file=None if preview else st.file_uploader('Külső AI-előrejelzés JSON (opcionális)',type=['json'])
+            evidence_file=None if preview else st.file_uploader('Ellenőrzött kiegészítő adatok JSON (opcionális)',type=['json'])
+            if not preview:
+                st.caption('AI-előrejelzést nem generálunk és Szikrát nem szimuláljuk. xG/xGA, forma, kezdő, motiváció és taktika csak forrásolt kontextus; hiányuk hiány marad.')
             if st.button('Pillanatkép számítása és fagyasztása',type='primary'):
                 try:
                     if not attested:raise ValueError('A forrás ellenőrzése szükséges')
@@ -166,32 +227,54 @@ def run():
                 for label,key in [('Over 2.5','over25'),('Under 2.5','under25'),('Pontosan 2 gól','exactly2')]:
                     st.metric(label,f'{m[key]:.2%}')
                 if min(m['counts'][1:])<10:st.warning('Kevés csapatadat; a tízmeccses jelzés nem igazolt megbízhatósági küszöb.')
-                for name in ['market','external_ai']:
-                    st.write(name,body[name] if body[name] else 'Nincs adat – nem helyettesítjük becsléssel.')
-                st.write('Kiegészítő adatok',body['features'])
-                st.download_button('Időbélyegzett pillanatkép JSON',canonical(body),file_name='goal-radar-snapshot.json')
-        with st.expander('Meglévő előrejelzési napló ellenőrzött importja'):
-            jf=st.file_uploader('forecast-journal-export-v1 JSON',type=['json'])
-            eh=st.text_input('Naplóbejegyzés entry_hash')
-            if st.button('Napló pillanatképének ellenőrzése') and jf and fx and raw:
-                try:
-                    body=journal_snapshot(json_file(jf),eh,stage=stage,captured=captured,
-                                          dataset_kind='historical_replay',include_t5=include_t5)
-                    st.download_button('Ellenőrzött naplóimport exportja',canonical(body),file_name='journal-goal-radar.json')
-                    st.success('A régi hash-lánc ellenőrizve. Nem módosult és nem került át a prospektív mintába.')
-                except Exception:st.error('A napló nem igazolható, a modell eltér vagy az időablak hibás.')
+                if preview:
+                    st.caption('A demóban nincs piaci odds, külső AI vagy kiegészítő adat.')
+                else:
+                    for name,label in [('market','Piac'),('external_ai','Külső AI')]:
+                        st.write(label,body[name] or 'Nincs adat')
+                    st.write('Kiegészítő adatok',body['features'])
+                st.download_button('Időbélyegzett pillanatkép JSON',canonical(body),file_name='goal-radar-snapshot.json', mime='application/json')
+        if not preview:
+            with st.expander('Meglévő előrejelzési napló ellenőrzött importja'):
+                jf=st.file_uploader('forecast-journal-export-v1 JSON',type=['json'])
+                eh=st.text_input('Naplóbejegyzés entry_hash')
+                if st.button('Napló pillanatképének ellenőrzése') and jf and fx and raw:
+                    try:
+                        body=journal_snapshot(json_file(jf),eh,stage=stage,captured=captured,
+                                              dataset_kind='historical_replay',include_t5=include_t5)
+                        st.download_button('Ellenőrzött naplóimport exportja',canonical(body),file_name='journal-goal-radar.json')
+                        st.success('A régi hash-lánc ellenőrizve. Nem módosult és nem került át a prospektív mintába.')
+                    except Exception:st.error('A napló nem igazolható, a modell eltér vagy az időablak hibás.')
     with tabs[1]:
-        records_file=st.file_uploader('Walk-forward rekordok JSON (records lista)',type=['json'])
-        if st.button('Offline walk-forward futtatása'):
+        records_file=None if preview else st.file_uploader('Walk-forward rekordok JSON (records lista)',type=['json'])
+        if demo and not records_file:
+            st.caption('400 szintetikus mérkőzés · 2 liga · T-60')
+        if st.button('Visszateszt futtatása'):
             try:
                 if records_file:records=json_file(records_file)['records']
                 elif demo:records=data['records']
                 else:raise ValueError('A visszateszthez rekordfájl szükséges')
-                report=walk_forward(records)
+                with st.spinner('Időrendi visszateszt…'):
+                    report=walk_forward(records)
                 report_ui(report)
-                st.download_button('Visszateszt JSON',canonical(report),file_name='goal-radar-backtest.json')
+                st.download_button('Visszateszt JSON',canonical(report),file_name='goal-radar-backtest.json', mime='application/json')
             except Exception:st.error('A visszateszt rekordjai hibásak vagy a futtatás nem sikerült.')
     with tabs[2]:
+        if demo:
+            saved=store.snapshots()
+            st.subheader('Mentett demóminták')
+            st.caption('Csak ebben a munkamenetben láthatók. A demó nem számít prospektív mintának.')
+            if saved:
+                compact_table(['Meccs','Fázis','Over','Under'], [
+                    (f"{v['fixture']['home']} – {v['fixture']['away']}",
+                     "Reggel" if v["stage"]=="morning" else v["stage"],
+                     f"{v['statistical']['over25']:.1%}",f"{v['statistical']['under25']:.1%}")
+                    for v in (e['payload'] for e in saved)])
+            else:
+                st.info('Még nincs minta. A Pillanatkép fülön menthetsz egyet.')
+            st.download_button('Tesztnapló letöltése', canonical({'snapshots':saved,'results':store.results(),
+                'registrations':[], 'report':prospective_report(saved, [])}), file_name='goal-radar-journal.json', mime='application/json')
+            return
         st.info('Előre rögzített protokoll: T-15, egy mérkőzés egy megfigyelés. Első áttekintés 300, cél 500 valódi lezárt mérkőzés. Az offline demó nem számít bele.')
         if store:
             try:
@@ -211,7 +294,7 @@ def run():
                             phase=missed[index]
                             store.explain_miss(phase['fixture'], phase['stage'], reason)
                             st.rerun()
-                st.download_button('Hash-láncos napló exportja',canonical({'registrations':registry,'report':report,'snapshots':saved,'results':store.results()}),file_name='goal-radar-journal.json')
+                st.download_button('Hash-láncos napló exportja',canonical({'registrations':registry,'report':report,'snapshots':saved,'results':store.results()}),file_name='goal-radar-journal.json', mime='application/json')
                 with st.expander('Végleges eredmény kézi rögzítése'):
                     options={e['entry_hash']:e['payload']['fixture'] for e in saved}
                     if options:

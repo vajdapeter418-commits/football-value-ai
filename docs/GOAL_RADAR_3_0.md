@@ -246,3 +246,39 @@ Tényleges 360px böngészős vizsgálat, éles PostgreSQL/TLS roundtrip,
 host-ütemező és prospektív éles adatgyűjtés nem történt. A CI eldobható
 PostgreSQL-je nem az éles TLS-kapcsolat tesztje. A végső dokumentációs commit
 csak ezt a jelentést frissíti, a fenti tesztelt kódot nem módosítja.
+
+## Mobilos offline próbaüzem
+
+A külön demó indítása a projekt gyökeréből, telepített függőségekkel
+
+```sh
+python -m streamlit run goal_radar_preview.py --server.address=127.0.0.1 --browser.gatherUsageStats=false
+```
+
+A demó a beépített szintetikus fájlokat használja. Nincs feltöltés, kézi odds,
+privát tároló vagy valódi eredményrögzítés. A helyi demó SQLite-napló
+munkamenetenként külön fájlt kap. Új böngészőmunkamenet előtt töltsd le a
+megőrzendő JSON-t. A szerveren a fájl a munkamenet után is megmaradhat.
+
+1. A Pillanatkép fülön válassz fázist, majd ments és töltsd le a JSON-t.
+2. A Tesztnaplóban ellenőrizd a fázist és a két valószínűséget. Az azonos
+   mentés megismétlése nem hoz létre új sort.
+3. A Visszateszt fülön indítsd el a futást. A 400 szintetikus mérkőzésből
+   280 értékelhető, 120 esetben kevés az előzmény. A grafikon a modell
+   becslését és a tényleges arányt mutatja. A sávok pontos adatai a lenyitható
+   táblázatban vannak. A demó nem ad valós teljesítménybecslést.
+
+Az import helyi próbájához a különálló `goal_radar_app.py` indítót használd
+Offline fájlimport módban. A `tests/fixtures/goal_radar` mappából a
+`synthetic_history.csv` az előzmény, a `synthetic.json` fájl `fixture` objektuma
+önálló JSON-ként a meccs, a teljes JSON a visszateszt bemenete.
+
+### Böngészős ellenőrzés
+
+Chromiumban, érintéses mobilnézettel, 820 CSS-pixel magasság mellett a
+360, 393 és 412 CSS-pixeles szélességeken a grafikon rendre 328, 361 és
+380 pixel széles volt. A képernyőn belül maradtak a fülek, a gombok és a
+jelentéstáblák. Mindhárom méreten sikerült a CSV- és JSON-import,
+a pillanatkép, a napló és a visszateszt letöltése, valamint a kalibrációs
+tábla kinyitása. A letöltött demóminta egyezett a napló tartalmával.
+Fizikai készüléken és Safari alatt külön ellenőrzés szükséges.
