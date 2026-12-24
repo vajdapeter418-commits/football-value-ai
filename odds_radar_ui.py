@@ -205,7 +205,8 @@ def run():
         if active and job["event_id"]!=chosen:
             st.caption("Másik meccs figyelése fut. Új indításhoz először állítsd le.")
         day_now=now().astimezone(BUD).date().isoformat()
-        left=store.setting("remaining","–")
+        budget=store.monthly_budget(now())
+        left=budget['left'] if budget['fresh'] else 'Ismeretlen'
         a,b=st.columns(2)
         a.metric("Hátra a kezdésig",f"{max(0,int(minutes))} perc")
         b.metric("API-kredit maradék",left)
@@ -220,6 +221,8 @@ def run():
                 result,rows=api.pilot_snapshot(selected,interval_minutes*60)
                 if result=="ok":
                     st.success(f"Rögzítve: {rows} odds. A hiányzó irodák/piacok nem lettek becsülve." if rows else "Az adatforrás nem adott vissza használható oddsot.")
+                elif result=="quota_unknown":
+                    st.warning("Ismeretlen egyenleg. A díjmentes ellenőrzés nem igazolta a keretet, oddslekérés nem történt.")
                 elif result=="quota":
                     st.warning("A napi vagy szolgáltatói kreditkeret nem enged további lekérést.")
                 elif result=="wait":
@@ -244,7 +247,8 @@ def run():
             "Első":s["first"],"Utolsó":s["last"],
             "Változás":f"{s['change']:+.2f}%" if s["change"] is not None else "—",
             "Visszafordulás":"Igen" if s["reversal"] else "",
-            "Rögzítve":local_time(s["captured"]),"Forrás ideje":local_time(s["source_time"])
+            "Rögzítve":local_time(s["captured"]),"Forrás ideje":local_time(s["source_time"]),
+            "Időbélyeg szintje":{"market":"Piac","bookmaker":"Iroda"}.get(s["source_scope"],"Ismeretlen")
         } for s in series]
         st.dataframe(pd.DataFrame(rows),hide_index=True,use_container_width=True)
         choices={f"{s['book_title']} • {s['market']} • {s['outcome']}":s for s in series}

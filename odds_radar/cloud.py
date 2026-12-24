@@ -83,7 +83,7 @@ class CloudStore(Store):
 
 def import_local(db, path):
     """One consistent read-only snapshot, committed with the initialization marker."""
-    tables = ("events", "observations", "usage", "meta", "attempts", "radar_watch")
+    tables = ("events", "observations", "observation_times", "usage", "meta", "attempts", "radar_watch")
     if not path.is_file() or any(db.execute(f"SELECT 1 FROM {t} LIMIT 1").fetchone()
                                  for t in tables):
         return False
@@ -91,8 +91,8 @@ def import_local(db, path):
     try:
         source.execute("BEGIN")
         for table in tables:
-            if table == "radar_watch" and not source.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='radar_watch'").fetchone():
+            if table in ("radar_watch", "observation_times") and not source.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
                 continue
             columns = "day,scope,ts,charged,status" if table == "usage" else "*"
             rows = source.execute(f"SELECT {columns} FROM {table}")

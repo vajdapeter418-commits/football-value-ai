@@ -63,6 +63,13 @@ CREATE TABLE IF NOT EXISTS observations (
   captured TEXT NOT NULL, source_time TEXT, kickoff TEXT NOT NULL,
   PRIMARY KEY(event_id, book, market, outcome, captured)
 );
+CREATE TABLE IF NOT EXISTS observation_times (
+  event_id TEXT NOT NULL, book TEXT NOT NULL, market TEXT NOT NULL, outcome TEXT NOT NULL,
+  captured TEXT NOT NULL, source_scope TEXT NOT NULL,
+  PRIMARY KEY(event_id, book, market, outcome, captured),
+  FOREIGN KEY(event_id, book, market, outcome, captured)
+    REFERENCES observations(event_id, book, market, outcome, captured) ON DELETE CASCADE
+);
 CREATE INDEX IF NOT EXISTS observations_event ON observations(event_id, captured);
 CREATE INDEX IF NOT EXISTS observations_date ON observations(kickoff, captured);
 CREATE TABLE IF NOT EXISTS usage (
@@ -72,6 +79,11 @@ CREATE TABLE IF NOT EXISTS usage (
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS attempts (scope TEXT PRIMARY KEY, ts TEXT NOT NULL);
 """
+
+# Side table keeps the original nine-column observations schema readable.
+TIMED_ROWS = """observations o LEFT JOIN observation_times ot
+    USING (event_id, book, market, outcome, captured)"""
+
 
 class Store:
     def __init__(self, path):
@@ -97,21 +109,34 @@ class Store:
             row = db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
         return row["value"] if row else fallback
 
+    def monthly_budget(self, t):
+        from odds_radar.budget import balance
+        with self.connect() as db:
+            return balance(db, t)
+
     def used(self, day):
         with self.connect() as db:
             return db.execute("SELECT COALESCE(SUM(charged),0) AS total FROM usage WHERE day=?", (day,)).fetchone()["total"]
 
-    def reserve(self, scope, estimate, daily_limit, t):
+    def reserve(self, scope, estimate, daily_limit, t, *, verified=False):
+        from odds_radar.budget import balance as monthly_balance
+        if type(estimate) is not int or estimate <= 0:
+            raise ValueError("Invalid credit estimate")
         day = t.astimezone(BUD).date().isoformat()
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             used = db.execute("SELECT COALESCE(SUM(charged),0) AS total FROM usage WHERE day=?", (day,)).fetchone()["total"]
+            month = monthly_balance(db, t)
+            if (verified or db.execute("SELECT 1 FROM meta WHERE key='subscription'").fetchone()) and not month['fresh']:
+                return None
             remaining = db.execute("SELECT value FROM meta WHERE key='remaining'").fetchone()
             if remaining:
                 balance = int(remaining["value"]) - estimate
                 if balance < 0:
                     return None
-            if used + estimate > daily_limit:
+            if month['left'] is not None and estimate > month['left']:
+                return None
+            if used + estimate > min(36, daily_limit):
                 return None
             if remaining:
                 db.execute("UPDATE meta SET value=? WHERE key='remaining'", (str(balance),))
@@ -160,17 +185,25 @@ class Store:
             return 0
         if not self.add_event(event, captured):
             return 0
-        rows = normalized_rows(event, captured, books)
+        rows = normalized_rows(event, captured, books, with_scope=True)
+        count = 0
         with self.connect() as db:
-            cur = db.executemany("INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING", rows)
-            return cur.rowcount
+            for *row, scope in rows:
+                inserted = db.execute("INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?) "
+                                      "ON CONFLICT DO NOTHING RETURNING event_id", tuple(row)).fetchone()
+                if inserted:
+                    count += 1
+                    if scope:
+                        db.execute("INSERT INTO observation_times VALUES (?,?,?,?,?,?)",
+                                   (row[0], row[1], row[3], row[4], row[6], scope))
+        return count
 
     def archive(self, day):
         """All kickoff versions, grouped by the original Budapest match date."""
         start, end = day_bounds(day)
         with self.connect() as db:
-            return [dict(row) for row in db.execute("""
-                SELECT e.league, e.home, e.away, o.* FROM observations o
+            return [dict(row) for row in db.execute(f"""
+                SELECT e.league, e.home, e.away, o.*, ot.source_scope FROM {TIMED_ROWS}
                 JOIN events e ON e.id=o.event_id
                 WHERE o.kickoff>=? AND o.kickoff<?
                 ORDER BY o.kickoff,o.event_id,o.captured,o.book,o.market,o.outcome
@@ -181,7 +214,7 @@ class Store:
         with self.connect() as db:
             events = [dict(r) for r in db.execute(
                 "SELECT * FROM events WHERE kickoff>=? AND kickoff<? ORDER BY kickoff,id", (iso(start), iso(end)))]
-            rows = [dict(r) for r in db.execute("""SELECT o.* FROM observations o
+            rows = [dict(r) for r in db.execute(f"""SELECT o.*, ot.source_scope FROM {TIMED_ROWS}
                 JOIN events e ON e.id=o.event_id WHERE e.kickoff>=? AND e.kickoff<?
                 ORDER BY o.captured""", (iso(start), iso(end)))]
             meta = {r["key"]:r["value"] for r in db.execute("SELECT * FROM meta")}
@@ -204,13 +237,23 @@ class Store:
             by_event[k[0]].append({"book":k[1], "book_title":k[2], "market":k[3], "outcome":k[4],
                 "first":first["price"], "last":last["price"], "change":change if len(series)>1 else None,
                 "previous":prev, "reversal":reversal, "samples":len(series), "captured":last["captured"],
-                "source_time":last["source_time"], "history":[[r["captured"],r["price"]] for r in series]})
+                "source_time":last["source_time"], "source_scope":last["source_scope"], "history":[[r["captured"],r["price"]] for r in series]})
         for e in events:
             e["series"] = by_event[e["id"]]
+        budget = self.monthly_budget(now())
+        meta['remaining'] = str(budget['left']) if budget['fresh'] else 'ismeretlen'
         local_today = now().astimezone(BUD).date().isoformat()
         return {"date":day,"events":events,"meta":meta,"daily_used":self.used(local_today),"now":iso(now())}
 
-def normalized_rows(event, captured, books):
+def provider_timestamp(book, market):
+    """Only absence permits fallback. Invalid market timestamps never get upgraded."""
+    value = market.get("last_update")
+    if value is None or value == "":
+        return parse_time(book.get("last_update")), "bookmaker"
+    return parse_time(value), "market"
+
+
+def normalized_rows(event, captured, books, *, with_scope=False):
     kickoff = parse_time(event.get("commence_time"))
     if not within_window(kickoff, captured):
         return []
@@ -224,7 +267,7 @@ def normalized_rows(event, captured, books):
             mk = m.get("key")
             if mk not in ("btts","totals","alternate_totals"):
                 continue
-            source_time = parse_time(m.get("last_update"))
+            source_time, scope = provider_timestamp(b, m)
             if source_time and (source_time > captured or source_time >= kickoff):
                 continue
             for o in m.get("outcomes", []):
@@ -244,7 +287,9 @@ def normalized_rows(event, captured, books):
                 key = (book, market, selection)
                 row = (event["id"], book, title, market, selection, float(o["price"]), iso(captured),
                        iso(source_time) if source_time else None, iso(kickoff))
-                if key in rows and rows[key][5] != row[5]:
+                if with_scope:
+                    row += (scope if source_time else None,)
+                if key in rows and rows[key][5:] != row[5:]:
                     conflicted.add(key)
                 rows[key] = row
     return [v for k,v in rows.items() if k not in conflicted]
@@ -253,35 +298,61 @@ class ProviderError(Exception):
     pass
 
 class API:
-    def __init__(self, key, store, books, daily_limit):
+    def __init__(self, key, store, books, daily_limit, *, clock=now):
+        self.clock = clock
         self.key, self.store, self.books, self.daily_limit = key, store, books, daily_limit
 
     def request(self, path, params, estimate=0):
+        from odds_radar.budget import lease
+        with lease(self.store, 'provider', self.clock, 90) as acquired:
+            if not acquired:
+                return None
+            if estimate and not self._ensure_budget(estimate):
+                return None
+            return self._request(path, params, estimate)
+
+    def _ensure_budget(self, estimate):
+        # Called under the shared provider lease. Do not recursively acquire it.
+        t = self.clock()
+        budget = self.store.monthly_budget(t)
+        if not budget['fresh'] and self.store.due('quota:sports', 60, t):
+            self.store.attempt('quota:sports', t)
+            try:
+                self._request('sports/', {}, 0)
+            except ProviderError:
+                pass
+            budget = self.store.monthly_budget(self.clock())
+        if not budget['fresh']:
+            self.store.meta("state", "Ismeretlen API-egyenleg, a díjmentes ellenőrzés sikertelen")
+            return False
+        if budget['left'] < estimate:
+            self.store.meta("state", "API-keret elfogyott vagy túl alacsony")
+            return False
+        return True
+
+    def _request(self, path, params, estimate):
+        from odds_radar.budget import observe
         reservation = None
         if estimate:
-            if int(self.store.setting("remaining", "999999")) < estimate:
-                self.store.meta("state", "API-keret elfogyott vagy túl alacsony")
-                return None
-            reservation = self.store.reserve(path, estimate, self.daily_limit, now())
+            reservation = self.store.reserve(path, estimate, self.daily_limit, self.clock(), verified=True)
             if reservation is None:
-                self.store.meta("state", "Napi saját kreditkorlát elérve")
+                self.store.meta("state", "Napi vagy havi kreditkorlát, illetve hiányzó friss keretadat")
                 return None
         url = API_ROOT + path + "?" + urlencode({**params,"apiKey":self.key})
         try:
             with urlopen(Request(url, headers={"Accept":"application/json","User-Agent":"FootballOddsRadar/1.0"}),timeout=15) as resp:
                 data = json.load(resp)
+                if path == "sports/" and not isinstance(data, list):
+                    raise ValueError("Invalid sports list")
                 headers = resp.headers
-                for header, key in (("x-requests-remaining","remaining"),("x-requests-used","provider_used")):
-                    value = headers.get(header)
-                    if value and value.isdigit():
-                        self.store.meta(key,value)
                 actual = headers.get("x-requests-last")
                 if reservation:
                     self.store.finish(reservation,int(actual) if actual and actual.isdigit() else None,"ok")
+                observe(self.store, headers, self.clock())
                 return data
         except HTTPError as exc:
-            value = exc.headers.get("x-requests-remaining")
-            if value and value.isdigit():
+            value = (exc.headers or {}).get("x-requests-remaining")
+            if reservation and value and value.isdigit():
                 self.store.meta("remaining",value)
             if reservation:
                 self.store.finish(reservation,None,f"http_{exc.code}")
@@ -339,7 +410,7 @@ class API:
             {"bookmakers":",".join(self.books),"markets":"totals,alternate_totals,btts",
              "oddsFormat":"decimal"}, estimate=3*math.ceil(len(self.books)/10))
         if response is None:
-            return "quota", 0
+            return ("quota" if self.store.monthly_budget(self.clock())["fresh"] else "quota_unknown"), 0
         # A delayed response at or after start is never archived as pre-match.
         acquired = clock()
         if not isinstance(response,dict) or any(
@@ -422,9 +493,12 @@ def collector(api, interval, alternate, stop, leagues_filter=()):
                     if isinstance(response,dict) and response.get("id") == e["id"]:
                         store.capture(response,now(),api.books)
             store.meta("heartbeat",iso(now()))
+            budget = store.monthly_budget(now())
             if store.used(t.astimezone(BUD).date().isoformat()) >= api.daily_limit:
                 store.meta("state","Napi saját kreditkorlát elérve")
-            elif int(store.setting("remaining","999999")) <= 0:
+            elif not budget["fresh"]:
+                store.meta("state","Ismeretlen API-egyenleg")
+            elif budget["left"] <= 0:
                 store.meta("state","Szolgáltatói kredit elfogyott")
             elif not events and not store.setting("state").startswith(("Napi saját","API-keret")):
                 store.meta("state","Gyűjtő fut, várakozik a következő mérkőzésekre")

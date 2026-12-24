@@ -160,6 +160,8 @@ class WatchManager:
         after=clock()
         if result=="ok":
             self.state.update(token,after,f"Utolsó lekérés: {rows} odds",True,rows)
+        elif result=="quota_unknown":
+            self.state.update(token,after,"Ismeretlen egyenleg, később újraellenőrizzük")
         elif result=="quota":
             self.state.update(token,after,"Kreditkorlát elérve; leállítva",False)
         elif result in ("outside_window","mismatch","invalid"):
