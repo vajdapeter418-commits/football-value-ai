@@ -1,0 +1,11 @@
+[project]
+name = "radar-offline"
+version = "0.1.0"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+  "fastapi==0.168.4",
+  "psycopg[binary,pool]==3.3.11",
+  "psycopg-pool==3.3.4",
+  "certifi==2026.11.20",
+  "tzdata==2026.6",
+]

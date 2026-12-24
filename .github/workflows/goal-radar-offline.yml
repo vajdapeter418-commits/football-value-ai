@@ -5,18 +5,45 @@ on:
       - 'goal_radar/**'
       - 'goal_radar_app.py'
       - 'tests/**'
+      - 'neon_function/**'
       - 'scripts/test_goal_radar_offline.py'
       - '.github/workflows/goal-radar-offline.yml'
 permissions:
   contents: read
 jobs:
   offline:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.14']
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
-      - run: python -m pip install -r requirements.txt pgserver
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -r requirements.txt fastapi httpx psutil fasteners platformdirs
+      # Only the pure Python wrapper and standalone PostgreSQL binaries.
+      - run: |
+          python -m pip install --target "$RUNNER_TEMP/helper" --python-version 3.12 --only-binary=:all: --no-deps pgserver==0.1.4
+          mkdir "$RUNNER_TEMP/pg"
+          mv "$RUNNER_TEMP"/helper/pgserver{,.libs} "$RUNNER_TEMP/pg/"
+          echo "PYTHONPATH=$RUNNER_TEMP/pg" >> "$GITHUB_ENV"
       - run: python -m compileall -q .
       - run: python -m unittest discover -s tests -v
+  isolated:
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: |
+          python -m pip install uv
+          python neon_function/stage.py "$RUNNER_TEMP/staged"
+          cd "$RUNNER_TEMP/staged"
+          uv sync --locked
+          .venv/bin/python -I "$GITHUB_WORKSPACE/scripts/check_staged.py"

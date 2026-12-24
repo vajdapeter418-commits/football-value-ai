@@ -191,7 +191,16 @@ def trial_panel(db):
     st.caption('PostgreSQL elérhető · ' + ('Szintetikus' if state['synthetic'] else 'Valódi minta'))
     labels = dict(starting='Indulásra vár', running='Működik', stale='Elmaradt jelzés',
                   expired='Lejárt', stopped='Leállítva')
+    due = db.setting(KEY + ':next')
+    if due and info['phase'] == 'stale' and datetime.now(timezone.utc) < datetime.fromisoformat(due):
+        labels['stale'] = 'Tervezett szünet ' + due + ' időpontig'
     st.metric('Gyűjtő',labels[info['phase']])
+    if state['synthetic'] and not info['stopped'] and info['seconds']:
+        from .emergency import control
+        control(db, state)
+    latest = max((item['payload']['captured_at'] for item in SnapshotStore(db).snapshots()
+                  if item['payload'].get('trial_id') == state['id']), default='—')
+    st.write('Utolsó sikeres pillanatkép', latest)
     st.write('Utolsó jelzés',info['heartbeat'] or '—')
     st.write('Hátralévő idő',str(timedelta(seconds=int(info['seconds']))))
     st.write('Vészleállítás', 'aktív' if info['stopped'] else 'inaktív')
@@ -200,6 +209,14 @@ def trial_panel(db):
     st.write(f"Mérkőzés {counts.get('detected',0)} · kész {counts.get('captured',0)} · kimaradt {counts.get('missed',0)}")
     st.write(f"Csak statisztika {counts.get('statistics_only',0)} · megszakadt {counts.get('interrupted',0)}")
     st.write(f"Időszakon kívül {counts.get('outside',0)} · eredményre vár {counts.get('pending_result',0)}")
+    if state['synthetic']:
+        observed = json.loads(db.setting(KEY + ':fixtures', '{}'))
+        skipped = [item for item in observed.values() if item['status'] != 'registered']
+        if skipped:
+            st.warning(f'Nem regisztrált vagy módosult mérkőzések száma {len(skipped)}')
+            with st.expander('Észlelési kivételek'):
+                for item in skipped:
+                    st.write(item['fixture']['league'], item['fixture']['id'], item['status'])
     ratio = counts.get('coverage')
     st.write('Lefedettség', '—' if ratio is None else f'{ratio:.1%}')
     if info['overrun']:
