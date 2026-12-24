@@ -42,7 +42,7 @@ class ForecastJournalTests(unittest.TestCase):
         extra=self.raw+b'E0,24/10/2026,A,B,20,19\nE0,25/10/2026,A,B,18,17\n'
         other=Journal(':memory:');self.addCleanup(other.close)
         after=other.capture(extra,**self.kw)['payload']
-        for field in ['history_hash','history','lambdas','top5','one_x_two','counts','model_code_hash']:
+        for field in ['history_hash','history','lambdas','top5','one_x_two','counts','model_code_hash','goal_probabilities']:
             self.assertEqual(before[field],after[field])
         self.assertNotEqual(before['raw_sha256'],after['raw_sha256'])
 

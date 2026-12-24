@@ -5,7 +5,9 @@ import os
 import streamlit as st
 from forecast_journal import canonical, utc
 from forecast_cloud import (GitHubArchive, MAX_JSON, restore_journal, validate_state,
-                            append_result, evaluate)
+                            append_result, evaluate_goals)
+from goal_markets import LINES, MARKETS
+from league_data import LEAGUES, SPORT_TO_LEAGUE, source_url
 
 ALIASES={'Manchester City':'Man City','Manchester United':'Man United','Newcastle United':'Newcastle',
          'Tottenham Hotspur':'Tottenham','Wolverhampton Wanderers':'Wolves',
@@ -43,9 +45,9 @@ def cloud():
         setting('FORECAST_ARCHIVE_REPOSITORY'))
 
 
-def season_for(kickoff):
+def season_for(kickoff, league="E0"):
     day=utc(kickoff).date();year=day.year if day.month>=7 else day.year-1
-    return f'{year}/{(year+1)%100:02d}',f'https://www.football-data.co.uk/mmz4281/{year%100:02d}{(year+1)%100:02d}/E0.csv'
+    return f'{year}/{(year+1)%100:02d}',source_url(f'{year%100:02d}{(year+1)%100:02d}',league)
 
 
 def download_csv(url):
@@ -57,16 +59,21 @@ def download_csv(url):
 
 
 def capture_event(event):
-    st.subheader('Pontos tipp mentése a felhőnaplóba')
+    league=SPORT_TO_LEAGUE.get(event.get('sport_key','soccer_epl'))
+    if league is None:
+        st.info('Ehhez a sorozathoz nincs külön gólmodell.')
+        return
+    st.subheader('Gólpiaci előrejelzés mentése a felhőnaplóba')
+    st.caption(LEAGUES[league].label)
     st.caption('Az aktuális baseline-t mentjük a kezdés előtt. A kísérleti modellek itt nem aktívak.')
     if not authorized():return
-    season,source=season_for(event['commence_time'])
-    identity=(event['id'],event['home_team'],event['away_team'],event['commence_time'])
-    if st.button('Pontos tipp előkészítése',key='prepare_frozen_forecast'):
+    season,source=season_for(event['commence_time'],league)
+    identity=(league,event['id'],event['home_team'],event['away_team'],event['commence_time'])
+    if st.button('Gólpiaci előrejelzés előkészítése',key='prepare_frozen_forecast'):
         try:
             raw=download_csv(source)
             from streamlit_app import feldolgozas
-            names=sorted({t for m in feldolgozas(raw) for t in m[:2]})
+            names=sorted({t for m in feldolgozas(raw,league) for t in m[:2]})
             st.session_state['_forecast_pending']={'identity':identity,'raw':raw,'names':names}
         except Exception:
             st.error('A történeti eredmények betöltése nem sikerült. Nem mentettünk tippet.')
@@ -76,10 +83,10 @@ def capture_event(event):
     with st.form('freeze_forecast_form'):
         selected=[]
         for side,label in [('home_team','Napló: hazai csapat'),('away_team','Napló: vendégcsapat')]:
-            wanted=ALIASES.get(event[side],event[side]);index=names.index(wanted) if wanted in names else None
+            wanted=ALIASES.get(event[side],event[side]) if league=="E0" else event[side];index=names.index(wanted) if wanted in names else None
             selected.append(st.selectbox(label,names,index=index,placeholder='Válaszd ki az API-val egyező csapatot'))
         confirmed=st.checkbox('Ellenőriztem a csapatokat és a kezdési időt; ugyanaz a mérkőzés.')
-        save=st.form_submit_button('Pontos tipp végleges mentése')
+        save=st.form_submit_button('Gólpiaci előrejelzés végleges mentése')
     if save:
         if not confirmed or any(v is None for v in selected):
             st.warning('A mentéshez válaszd ki és ellenőrizd mindkét csapatot.');return
@@ -87,20 +94,20 @@ def capture_event(event):
             j=restore_journal(state['journal'])
             try:
                 j.capture(pending['raw'],fixture_id=str(event['id']),home=selected[0],away=selected[1],
-                    season=season,kickoff=event['commence_time'],source_url=source)
+                    season=season,kickoff=event['commence_time'],source_url=source,league=league)
                 state['journal']=j.export();return state
             finally:j.close()
         try:
             cloud().change(mutate)
             st.session_state.pop('_forecast_pending',None)
-            st.success('A pontos tipp a felhőarchívumba került. A Tippek naplója oldalon visszanézheted.')
+            st.success('A gólpiaci előrejelzés a felhőarchívumba került. A Tippek naplója oldalon visszanézheted.')
         except Exception:
             st.error('A felhőmentés nem igazolt. Lehet meglévő tipp, túl közeli kezdés, kevés adat vagy tárolási hiba. Frissítsd a naplót az újrapróbálás előtt.')
 
 
 def run():
     st.title('Tippek naplója')
-    st.caption('Meccs előtt mentett baseline-tippek • GitHub-felhőarchívum • kézzel ellenőrzött végeredmények')
+    st.caption('Meccs előtt mentett gólpiaci előrejelzések • GitHub-felhőarchívum • kézzel ellenőrzött végeredmények')
     if not authorized():return
     st.button('Napló frissítése',key='refresh_forecast_archive')
     try:state,_=cloud().load()
@@ -125,25 +132,32 @@ def run():
                 cloud().change(lambda _:backup)
                 st.success('A mentés a felhőarchívumba került. Frissítsd a naplót.')
             except Exception:st.error('A mentés nem állítható vissza: sérült, eltérő vagy régebbi történet, illetve felhőhiba.')
-    summary=evaluate(state)
-    st.metric('Mentett tippek',len(state['journal']['entries']))
+    all_entries=state['journal']['entries']
+    available=[code for code in LEAGUES if any(e['payload']['fixture']['league']==code for e in all_entries)]
+    league=st.selectbox('Napló bajnoksága',available,format_func=lambda code: LEAGUES[code].label) if available else None
+    entries=[e for e in all_entries if e['payload']['fixture']['league']==league]
+    summary=evaluate_goals(state,league=league)
+    st.metric('Mentett tippek',len(entries))
     st.metric('Értékelt mérkőzések',summary['evaluated'])
     st.caption(f"Eredményre vár: {summary['pending']} • Nem értékelhető: {summary['void']}")
+    st.caption(f"Korábbi (nem gólpiacként rögzített) bejegyzések: {summary['legacy']}. Ezek változatlanul megmaradnak, az új gólpiaci mérésben nem szerepelnek.")
     if summary['evaluated']:
-        st.metric('Napló: első tipp találati aránya',f"{100*summary['means']['top1']:.1f}%")
-        st.metric('Napló: top 5 találati aránya',f"{100*summary['means']['top5']:.1f}%")
-        st.metric('Napló: pontoseredmény NLL',f"{summary['means']['nll']:.3f}")
-        st.metric('Napló: 1X2 Brier',f"{summary['means']['brier']:.3f}")
+        st.dataframe(summary['metrics'], hide_index=True)
     st.info('Az eredményeket kézzel ellenőrzöttként rögzítjük. Ez nem független időbélyeg-hitelesítés vagy fogadási profitmérés; kevés meccsből nem állapítható meg javulás.')
-    entries=state['journal']['entries']
     if not entries:
-        st.write('Még nincs mentett tipp. Az Oddsmozgás-nyomozó napi EPL-listájában válassz közelgő meccset.');return
+        st.write('Még nincs mentett tipp. Az Odds Radar napi listájában válassz támogatott bajnokságban közelgő meccset.');return
     by_hash={e['entry_hash']:e['payload'] for e in entries}
-    selected=st.selectbox('Mentett pontos tipp',list(by_hash),format_func=lambda h:
+    selected=st.selectbox('Mentett gólpiaci előrejelzés',list(by_hash),format_func=lambda h:
         f"{by_hash[h]['fixture']['home']} – {by_hash[h]['fixture']['away']} | {by_hash[h]['fixture']['kickoff_utc']}")
     p=by_hash[selected]
     st.write('Rögzítve (UTC): '+p['recorded_at'])
-    st.dataframe([{'Hazai gól':h,'Vendég gól':a,'Becsült esély':q} for h,a,q in p['top5']],hide_index=True)
+    gp = p.get('goal_probabilities')
+    if gp is not None:
+        st.dataframe([{"Piac":f"{line:g} gól", "Felett (%)":round(100*gp[f"{line:g} gól felett"],1),
+                       "Alatt (%)":round(100*(1-gp[f"{line:g} gól felett"]),1)} for line in LINES], hide_index=True)
+        st.write(f"BTTS igen: {100*gp[MARKETS[-1]]:.1f}% · Nem: {100*(1-gp[MARKETS[-1]]):.1f}%")
+    else:
+        st.info("Korábbi modellből mentett bejegyzés. A gólpiaci valószínűségeket akkor nem rögzítettük; az eredeti adat letölthető.")
     st.caption('Az új eredménybejegyzés a korábbit megőrzi; az összesítés a legutóbbi állapotot használja.')
     with st.form('record_forecast_result'):
         status=st.selectbox('Eredmény állapota',['Végeredmény','Törölt / nem értékelhető'])

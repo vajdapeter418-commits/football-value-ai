@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 from forecast_journal import Journal, canonical
 from forecast_cloud import (GitHubArchive, ArchiveMissing, empty_state, restore_journal,
-                            validate_state, append_result, evaluate, pack, unpack)
+                            validate_state, append_result, evaluate, evaluate_goals, pack, unpack)
 
 
 class CloudForecastTests(unittest.TestCase):
@@ -51,6 +51,25 @@ class CloudForecastTests(unittest.TestCase):
         self.assertEqual(len(state['results']),2)
         self.assertEqual(evaluate(state)['evaluated'],1)
         self.assertEqual(evaluate(state)['rows'][0]['actual'],(2,1))
+
+    def test_goal_metrics_and_legacy_exclusion(self):
+        from forecast_journal import digest
+        with patch('forecast_cloud.now',return_value=self.kickoff+timedelta(hours=3)):
+            self.result(self.state)
+        report=evaluate_goals(self.state)
+        self.assertEqual(report['evaluated'],1)
+        self.assertEqual(len(report['metrics']),5)
+        btts=next(row for row in report['metrics'] if row['Piac']=='Mindkét csapat szerez gólt')
+        self.assertEqual(btts['Tényleges gyakoriság (%)'],100.)
+        legacy=deepcopy(self.state)
+        legacy['results']=[]
+        entry=legacy['journal']['entries'][0]
+        entry['payload'].pop('goal_probabilities')
+        entry['payload'].pop('goal_model_version')
+        entry['entry_hash']=digest({'previous_hash':entry['previous_hash'],'payload':entry['payload']})
+        legacy['journal']['root_hash']=entry['entry_hash']
+        self.assertEqual(evaluate_goals(legacy)['legacy'],1)
+        self.assertEqual(evaluate_goals(legacy)['evaluated'],0)
 
     def test_pending_void_and_premature_or_backdated_results(self):
         self.assertEqual(evaluate(self.state)['pending'],1)
