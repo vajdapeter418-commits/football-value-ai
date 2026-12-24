@@ -1,5 +1,5 @@
 # Odds Radar – éles próba
-A meglévő Football Value AI oldalsávjának külön, olvasási célú modulja. Nem módosítja a korábbi elemző modellek működését. A kód és a tesztek nem tartalmaznak kulcsot, jelszót vagy éles oddsadatot.
+A meglévő Football Value AI oldalsávjának külön, olvasási célú modulja. Aktív piacok: 1,5 / 2,5 / 3,5 / 4,5 alatt-felett és BTTS igen/nem; az 1X2 csak a korábbi mentett archívumban marad. A kód és a tesztek nem tartalmaznak kulcsot, jelszót vagy éles oddsadatot.
 
 ## Streamlit konfiguráció (a tulajdonosnak)
 - A korábban beállított `ODDS_API_KEY` marad változatlan.
@@ -12,7 +12,7 @@ A meglévő Football Value AI oldalsávjának külön, olvasási célú modulja.
 2. Belépés a külön Radar hozzáférési kóddal.
 3. Mai mérkőzések betöltése: az API aktuálisan aktív labdarúgó-ligáit járja végig. Az API dokumentációja szerint a liga- és eseménylisták nem fogyasztanak kreditet; hibás liga esetén a lista részleges.
 4. Válassz egy közelgő meccset. Odds csak a kezdés előtti 60 percben olvasható.
-5. Egyszeri frissítés, vagy a Szerveroldali figyelés indítása gombbal bekapcsolt, elmentett egymeccses háttérfigyelés. Alapértelmezés a próba során 15 perc, állítható 5/10/15 percre. Az egyetlen esemény három piacának lekérése legfeljebb 3 kredit (legfeljebb 10 irodával). A program napi 36 kreditnél megáll; tényleges API-költséget a válaszfejlécből rögzíti, ha az megvan. Nem automatikus előfizetés.
+5. Egyszeri frissítés, vagy a Szerveroldali figyelés indítása gombbal bekapcsolt, elmentett egymeccses háttérfigyelés. Alapértelmezés a próba során 15 perc, állítható 5/10/15 percre. Az egyetlen esemény totals, alternate_totals és btts piacainak lekérése legfeljebb 3 kredit (legfeljebb 10 irodával). A program napi 36 kreditnél megáll; tényleges API-költséget a válaszfejlécből rögzíti, ha az megvan. Nem automatikus előfizetés.
 6. Az Oddsarchívum a kezdés budapesti napja szerint keres. A táblázat minden mentett mintát tartalmaz, az eredeti kezdéssel és UTC-időbélyegekkel. A keresés nem hívja az odds API-t.
 
 ## Privát mentés és helyreállítás

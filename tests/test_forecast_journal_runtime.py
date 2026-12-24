@@ -85,7 +85,7 @@ class JournalRuntimeTests(unittest.TestCase):
             app.button(key='prepare_frozen_forecast').click().run()
             self.assertEqual(provider.call_count,1)
             app.checkbox[0].set_value(True)
-            next(x for x in app.button if x.label=='Pontos tipp végleges mentése').click().run()
+            next(x for x in app.button if x.label=='Gólpiaci előrejelzés végleges mentése').click().run()
             self.assertFalse(app.exception);self.assertEqual(self.cloud.writes,1)
             self.assertTrue(any('felhőarchívumba került' in x.value for x in app.success))
         fresh=self.app();self.unlock(fresh)
@@ -129,7 +129,7 @@ class JournalRuntimeTests(unittest.TestCase):
         with patch.object(ui,'download_csv',return_value=self.raw),patch.object(self.cloud,'change',side_effect=ValueError('conflict')):
             app=self.app(code);self.unlock(app);app.button(key='prepare_frozen_forecast').click().run()
             app.checkbox[0].set_value(True)
-            next(x for x in app.button if x.label=='Pontos tipp végleges mentése').click().run()
+            next(x for x in app.button if x.label=='Gólpiaci előrejelzés végleges mentése').click().run()
         self.assertFalse(app.exception);self.assertFalse(app.success)
         self.assertTrue(app.error)
 

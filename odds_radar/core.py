@@ -257,8 +257,6 @@ def normalized_rows(event, captured, books, *, with_scope=False):
     kickoff = parse_time(event.get("commence_time"))
     if not within_window(kickoff, captured):
         return []
-    home, away = event.get("home_team"), event.get("away_team")
-    names = {home: "1", away:"2", "Draw":"X"}
     rows = {}
     conflicted = set()
     for b in event.get("bookmakers", []):
@@ -267,7 +265,7 @@ def normalized_rows(event, captured, books, *, with_scope=False):
             continue
         for m in b.get("markets", []):
             mk = m.get("key")
-            if mk not in ("h2h","totals","alternate_totals"):
+            if mk not in ("btts","totals","alternate_totals"):
                 continue
             source_time, scope = provider_timestamp(b, m)
             if source_time and (source_time > captured or source_time >= kickoff):
@@ -275,13 +273,13 @@ def normalized_rows(event, captured, books, *, with_scope=False):
             for o in m.get("outcomes", []):
                 if not safe_price(o.get("price")):
                     continue
-                if mk == "h2h":
-                    selection = names.get(o.get("name"))
-                    market = "1X2"
+                if mk == "btts":
+                    selection = {"Yes":"Igen","No":"Nem"}.get(o.get("name"))
+                    market = "BTTS"
                 else:
                     point = o.get("point")
                     selection = {"Over":"Felett","Under":"Alatt"}.get(o.get("name"))
-                    if point not in (1.5, 2.5):
+                    if point not in (1.5, 2.5, 3.5, 4.5):
                         continue
                     market = f"Gól {point:g}" + (" (alternatív)" if mk=="alternate_totals" else "")
                 if not selection:
@@ -388,8 +386,8 @@ class API:
 
     def bulk(self, sport, events):
         return self.request(f"sports/{quote(sport,safe='')}/odds",
-            {"bookmakers":",".join(self.books),"markets":"h2h,totals","oddsFormat":"decimal",
-             "eventIds":",".join(e["id"] for e in events)},estimate=2*math.ceil(len(self.books)/10))
+            {"bookmakers":",".join(self.books),"markets":"totals","oddsFormat":"decimal",
+             "eventIds":",".join(e["id"] for e in events)},estimate=math.ceil(len(self.books)/10))
 
     def pilot_snapshot(self, event, interval=300, clock=now):
         """One selected match; a strictly pre-kickoff snapshot, capped by API reservation."""
@@ -409,7 +407,7 @@ class API:
             return "invalid", 0
         response = self.request(
             f"sports/{quote(event['sport'],safe='')}/events/{quote(event['id'],safe='')}/odds",
-            {"bookmakers":",".join(self.books),"markets":"h2h,totals,alternate_totals",
+            {"bookmakers":",".join(self.books),"markets":"totals,alternate_totals,btts",
              "oddsFormat":"decimal"}, estimate=3*math.ceil(len(self.books)/10))
         if response is None:
             return ("quota" if self.store.monthly_budget(self.clock())["fresh"] else "quota_unknown"), 0
@@ -426,8 +424,8 @@ class API:
 
     def alternate(self, event):
         return self.request(f"sports/{quote(event['sport'],safe='')}/events/{quote(event['id'],safe='')}/odds",
-            {"bookmakers":",".join(self.books),"markets":"alternate_totals","oddsFormat":"decimal"},
-            estimate=math.ceil(len(self.books)/10))
+            {"bookmakers":",".join(self.books),"markets":"alternate_totals,btts","oddsFormat":"decimal"},
+            estimate=2*math.ceil(len(self.books)/10))
 
 def collector(api, interval, alternate, stop, leagues_filter=()):
     store = api.store
@@ -542,9 +540,8 @@ def make_demo(store):
             for j,(book,title) in enumerate((("pinnacle","Pinnacle"),("onexbet","1xBet"),("williamhill","William Hill"))):
                 n=(60-offset)/55
                 x=round(2.15+.04*j-(.35 if idx==0 else .13)*n+(.14 if idx==0 and offset<=20 else 0),2)
-                mk=[{"key":"h2h","last_update":iso(captured-dt.timedelta(seconds=30)),
-                     "outcomes":[{"name":home,"price":x},{"name":"Draw","price":round(3.2+.22*n+j*.03,2)},
-                                 {"name":away,"price":round(3.1+.4*n+j*.03,2)}]}]
+                mk=[{"key":"btts","last_update":iso(captured-dt.timedelta(seconds=30)),
+                     "outcomes":[{"name":"Yes","price":x},{"name":"No","price":round(1.75+.15*n+j*.03,2)}]}]
                 for point in (1.5,2.5):
                     mk.append({"key":"totals" if point==2.5 else "alternate_totals","last_update":iso(captured-dt.timedelta(seconds=30)),
                      "outcomes":[{"name":"Over","point":point,"price":round((1.45 if point==1.5 else 2.05)-.15*n+j*.02,2)},
@@ -581,7 +578,7 @@ def main():
     p.add_argument("--daily-budget",type=int,default=16,help="Napi legfeljebb ennyi API-kredit")
     p.add_argument("--bookmakers",default=",".join(BOOKMAKERS))
     p.add_argument("--leagues",default="",help="Opcionális, vesszővel elválasztott soccer_ ligakulcsok")
-    p.add_argument("--no-alternates",action="store_true",help="Kihagyja a külön alternatív gólszám-lekérést")
+    p.add_argument("--no-alternates",action="store_true",help="Kihagyja a külön alternatív gólszám- és BTTS-lekérést")
     p.add_argument("--db",help="Adatbázis elérési út")
     p.add_argument("--host",default="127.0.0.1")
     p.add_argument("--port",type=int,default=8787)

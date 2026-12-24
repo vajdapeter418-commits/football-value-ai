@@ -10,6 +10,7 @@ from urllib.parse import urlsplit, parse_qs
 import json
 import tempfile
 
+from league_data import SPORT_TO_LEAGUE
 from forecast_journal import Journal
 from odds_radar import core
 from odds_radar.budget import observe, lease
@@ -35,14 +36,18 @@ class Offline(TestCase):
         self.enterContext(patch('urllib.request.urlopen',side_effect=AssertionError('network')))
         self.enterContext(patch('odds_radar.core.urlopen',side_effect=self.respond))
 
+    sports = ('soccer_epl',)
+
     def respond(self, request, timeout):
         path = urlsplit(request.full_url)
         if path.path.endswith('/sports/'):
-            value = [{'key':'soccer_epl'}, {'key':'basketball_test'}]
+            value = [{'key': key} for key in self.sports] + [{'key':'basketball_test'}]
         elif path.path.endswith('/events'):
-            value = self.events
+            value = [e for e in self.events if e['sport_key'] == path.path.split('/')[-2]]
         else:
-            self.assertTrue(path.path.endswith('/soccer_epl/odds'))
+            sport = path.path.split('/')[-2]
+            self.assertIn(sport, self.sports)
+            self.assertTrue(path.path.endswith('/odds'))
             params = parse_qs(path.query)
             self.assertEqual(params['markets'], ['totals'])
             self.paid.append(params['eventIds'][0])
@@ -52,7 +57,7 @@ class Offline(TestCase):
                      outcomes=[dict(name='Over',point=2.5,price=1.8+self.cost/100),
                                dict(name='Under',point=2.5,price=2.1),
                                dict(name='Over',point=3.5,price=3)])])
-                for name in ['a','b']]) for e in self.events]
+                for name in ['a','b']]) for e in self.events if e['sport_key'] == sport]
         response = BytesIO(json.dumps(value).encode())
         response.headers = {'x-requests-used':str(self.cost),'x-requests-remaining':str(75-self.cost),
                             'x-requests-last':str(int(path.path.endswith('/odds')))}
@@ -88,6 +93,40 @@ class Offline(TestCase):
         self.assertIsNotNone(self.cycle()['brier'])
         self.assertEqual(len(log.results()),1)
         self.assertEqual(self.store.used('2027-02-27'),4)
+
+    def test_full_catalogue_day_with_shared_cap(self):
+        self.sports = tuple(SPORT_TO_LEAGUE)
+        self.assertEqual(len(self.sports), 13)
+        self.events = [dict(self.events[0], id=code, sport_key=key)
+                       for key, code in SPORT_TO_LEAGUE.items()]
+
+        def history(url):
+            code = Path(url).stem
+            self.assertIn(code, SPORT_TO_LEAGUE.values())
+            data = RAW.split(b"\nD1,", 1)[0] + b"\n"
+            if self.t >= K + timedelta(hours=2):
+                data = data.replace(b"FTAG", b"FTAG,Time") + b"E0,27/02/2027,Demo A,Demo B,2,1,16:00\n"
+            return data.replace(b"E0,", code.encode()+b",")
+
+        self.csv = history
+        self.cycle()
+        for minutes in (540, 60, 15, 5):
+            self.t = K - timedelta(minutes=minutes)
+            self.store = core.Store(self.store.path)
+            self.cycle()
+            self.cycle()
+        log = SnapshotStore(self.store)
+        bodies = [row['payload'] for row in log.snapshots()]
+        self.assertEqual(len(bodies), 52)
+        self.assertEqual({(b['fixture']['league'], b['stage']) for b in bodies},
+                         {(code, stage) for code in SPORT_TO_LEAGUE.values()
+                          for stage in ('morning', 'T-60', 'T-15', 'T-5')})
+        self.assertTrue(all(b['statistical'] for b in bodies))
+        self.assertEqual(len(self.paid), 36)
+        self.assertEqual(sum(bool(b['markets']) for b in bodies), 36)
+        self.t = K + timedelta(hours=2)
+        self.assertEqual(self.cycle()['evaluated'], 13)
+        self.assertEqual(len(log.results()), 13)
 
     def test_sqlite_restart_and_settle(self):
         self.full_day()

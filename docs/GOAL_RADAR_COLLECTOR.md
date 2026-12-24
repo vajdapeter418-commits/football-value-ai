@@ -17,8 +17,8 @@ A meglévő Streamlit főalkalmazás nem indul el a gyűjtővel.
 
 A költségek tervezési értékek. Nem végeztünk élő díj- vagy lefedettségmérést.
 A használható ligák a sportkatalógus és az ellenőrzött történeti megfeleltetések
-metszetét adják. Önálló #21 esetén E0, D1, SP1, I1, F1. A #20 katalógusával
-további E1, D2, SP2, I2, N1, P1 és T1 is elérhető. Az eltérő csapatneveket
+metszetét adják. A main közös katalógusában 13 liga szerepel
+(E0, E1, D1, D2, I1, I2, SP1, SP2, F1, F2, N1, P1 és T1). Az eltérő csapatneveket
 nem párosítjuk automatikusan. Emiatt valódi meccsek kieshetnek. A szezonhatár
 július 1. Az első ablak előtti regisztrációhoz legalább 60 lezárt ligameccs,
 3 hazai és 3 vendégelőzmény kell a rögzítés UTC-napját megelőző időszakból.

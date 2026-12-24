@@ -3,16 +3,15 @@
 Kizárólag tét nélküli, rendes játékidős Over/Under 2.5 kutatás. Nincs szögletpiac,
 fogadásküldés, tétméret, pénzmozgás vagy automatikus deploy.
 
-## Revíziók és a #20-as draft PR
+## A #20 és a #21 integrációja
 
-- Ellenőrzött main: `ebdc64c03de70caa7155ebba9a33e19c4e86c39c`.
-- Ellenőrzött #20 head: `ba3e8ed1ddaca5da1a5a7ec5a99be7538a1f4488`,
-  `feature/goal-markets-only`, nyitott draft.
-- Az automatikus gyűjtő és a közös kreditvédelem leírása a
-  [gyűjtési útmutatóban](GOAL_RADAR_COLLECTOR.md) található. Az éles indítás tiltott.
-- A #20 és a #21 is érinti az `odds_radar/core.py` fájlt. Az offline integrációs
-  teszt a közös alaptól számított #21 módosítást alkalmazza a #20 fájljaira.
-  A #20 gólpiaci módosításai és a #21 megosztott kreditvédelme együtt futnak.
+A #20 a main része. A #21 ága a `59d5d110871a4787e4714d3dc9cfb47ea5bada37`
+állapotból a `be9f9e849c92b4270ab3dd074ff9a8190daebccc` main előzményeivel bővült.
+A főalkalmazás 13 bajnokságot, gólpiacokat és BTTS-t támogat. A külön
+GOAL RADAR kutatási modul továbbra is az Over/Under 2.5 piacra korlátozódik.
+
+- A [gyűjtési útmutató](GOAL_RADAR_COLLECTOR.md) ismerteti a közös napi és havi
+  kreditvédelmet. A gyűjtő éles indítását a `LIVE_APPROVED = False` tiltja.
 - A meglévő `streamlit_app.becsles` importálódik, változatlanul. A modul importja
   nem futtatja a főoldalt, FPL-t vagy API-letöltést. A jövőben megváltozó modell
   új kódhash-t és külön prospektív protokollt igényel; eltérő hasheket nem poolozunk.
@@ -203,48 +202,17 @@ python -m pip install -r requirements.txt pgserver
 python -m unittest discover -s tests -v
 ```
 
-- A tiszta számítási és SQLite-integrációs tesztek futottak: időablakok, DST,
-  null/hiányzó adat, gólvalószínűségek, no-vig, forrásonkénti elkülönítés,
-  jövőbeli adat kizárása, ligaizoláció, konkurens mentés, hash-sértés, kvóta
-  érintetlensége, naplóimport és a meglévő regressziók.
-- Függőségkorlátos runner: main mellett **112 tesztbejegyzés, 102 sikeres,
-  10 kihagyott**; #20 head mellett **123 bejegyzés, 113 sikeres, 10 kihagyott**.
-  A kihagyott runtime-fájlok helyén a runner egyértelmű skip-bejegyzést ad;
-  ezek nem futtatott UI-tesztek.
-- A teljes unittest-discovery-t is megpróbáltuk: a hiányzó Streamlit/psycopg
-  miatt sikertelen, nem tekintjük zöld teljes integrációs futásnak.
-- Új célzott teszt: **15 teszt, 14 sikeres, 1 opcionális PostgreSQL skip**.
-- A Streamlit AppTest és helyi PostgreSQL/psycopg/pgserver nem volt elérhető.
-  A telepítés a környezet hálózati korlátozásán elakadt. A valódi UI-futás,
-  360px mobilnézet és valódi PostgreSQL-tranzakciók ezért **nem igazoltak**.
-- A PR CI-workflow valódi függőségekkel kísérli meg a teljes offline futást;
-  semmit nem deployol és nem kap éles szolgáltatói titkot.
-- A meglévő adatbázis tartalmát, TLS-ét és titkait nem vizsgáltuk élesben.
-  Nincs szolgáltatói kompatibilitási/keret-vizsgálat, új API-integráció vagy éles kredit.
-- Következő kapu: CI/AppTest/helyi PostgreSQL, majd külön jóváhagyott,
-  ellenőrzött forrásokból végzett 300–500 mérkőzéses prospektív adatgyűjtés.
-  Súlyozás és modellmódosítás csak külön, időrendben elkülönített teszt alapján.
+A teljes tesztsor valódi Streamlit AppTest és eldobható PostgreSQL segítségével
+ellenőrzi a jelszavas hozzáférést, az archívumok átvételét, az adatbázis
+újranyitását és a párhuzamos kreditfoglalásokat. A `test_full_catalogue_day_with_shared_cap`
+mind a 13 ligában egy-egy szintetikus mérkőzést követ négy időablakban.
+A 36 szimulált kérés után a fennmaradó 16 pillanatképhez is készül
+statisztikai előrejelzés. Az ismételt ciklusok után 52 pillanatkép és 13 eredmény várható.
 
-## Teljes függőséges végső CI-eredmény
-
-A kódot és kibővített integrációs tesztet tartalmazó
-`4dbb29c12b29b7c65254736099a7ef1c646a555a` commit GitHub Actions futása
-valódi Streamlit/psycopg/pgserver függőségekkel **123/123 sikeres teszt,
-0 skip** eredménnyel végződött:
-https://github.com/vajdapeter418-commits/football-value-ai/actions/runs/51433345110
-
-A helyi függőséghiány továbbra is fennáll; a fenti helyi korlátok nem jelentik azt,
-hogy a CI is kihagyta az AppTest/PostgreSQL teszteket. A CI új AppTestje ellenőrzi
-a demó megjelenését és számítását hálózati hívás nélkül, valamint a privát mód
-jelszavas kapuját. Az új, valódi eldobható PostgreSQL-teszt ellenőrzi a táblák
-létrehozását, a payload mentését/visszaolvasását, a két konkurens tranzakció
-idempotenciáját, az adapter újranyitását, az eredményrögzítést és annak
-duplikációvédelmét. A használati napló változatlanul üres maradt.
-
-Tényleges 360px böngészős vizsgálat, éles PostgreSQL/TLS roundtrip,
-host-ütemező és prospektív éles adatgyűjtés nem történt. A CI eldobható
-PostgreSQL-je nem az éles TLS-kapcsolat tesztje. A végső dokumentációs commit
-csak ezt a jelentést frissíti, a fenti tesztelt kódot nem módosítja.
+A PR GitHub Actions ellenőrzése ugyanezt a tesztsort futtatja éles titkok nélkül.
+A helyi PostgreSQL-próba nem igazolja az éles TLS-kapcsolatot. A szolgáltatói
+lefedettség, a mobilböngészős megjelenés és a gazdagép ütemezése külön ellenőrzést
+igényel. Az egyesítéshez új tulajdonosi jóváhagyás szükséges.
 
 ## Mobilos offline próbaüzem
 
