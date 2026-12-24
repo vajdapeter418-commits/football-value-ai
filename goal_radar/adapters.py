@@ -3,6 +3,7 @@ from datetime import timedelta
 import math
 
 from forecast_journal import utc
+from odds_radar.core import TIMED_ROWS
 from .core import market_forecast, snapshot
 
 
@@ -15,7 +16,7 @@ def radar_quotes(backend, fx, cutoff, max_age=timedelta(minutes=15)):
     cutoff = utc(cutoff)
     with backend.connect() as db:
         event = db.execute('SELECT * FROM events WHERE id=?', (fx['id'],)).fetchone()
-        rows = db.execute('SELECT * FROM observations WHERE event_id=?', (fx['id'],)).fetchall()
+        rows = db.execute(f'SELECT o.*, ot.source_scope FROM {TIMED_ROWS} WHERE o.event_id=?', (fx['id'],)).fetchall()
     if event is None or any(event[k] != fx[v] for k, v in [('home','home'), ('away','away')]):
         return []
     groups = {}
@@ -30,19 +31,20 @@ def radar_quotes(backend, fx, cutoff, max_age=timedelta(minutes=15)):
             continue
         if captured >= utc(fx['kickoff']):
             continue
-        key = (r['book'], r['market'], r['captured'], r['source_time'])
+        key = (r['book'], r['market'], r['captured'], r['source_time'], r['source_scope'])
         side = r['outcome']
         if side in ('Felett', 'Alatt'):
             groups.setdefault(key, {}).setdefault(side, []).append(r['price'])
     by_book = {}
-    for (book, market, captured, source), sides in groups.items():
+    for (book, market, captured, source, scope), sides in groups.items():
         if set(sides) != {'Felett', 'Alatt'} or any(len(v) != 1 for v in sides.values()):
             continue
         quote = {'fixture_id': fx['id'], 'kickoff': fx['kickoff'], 'book': book,
                  'line': 2.5, 'period': 'regulation', 'over_odds': sides['Felett'][0],
                  'under_odds': sides['Alatt'][0], 'source': 'existing_odds_radar',
                  'reference': f"radar:{fx['id']}:{book}:{market}:{captured}",
-                 'observed_at': captured, 'available_at': source, 'verified': True}
+                 'observed_at': captured, 'available_at': source, 'verified': True,
+                 'source_scope': scope or 'legacy_unknown'}
         try:
             market_forecast(quote, fx, cutoff)
         except ValueError:

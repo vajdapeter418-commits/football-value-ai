@@ -80,6 +80,10 @@ def market_forecast(value, fx, cutoff):
     if value.get('line') != 2.5 or value.get('period') != 'regulation':
         raise ValueError('Csak rendes játékidős Over/Under 2.5')
     p = provenance(value, cutoff)
+    if 'source_scope' in value:
+        if value['source_scope'] not in ('market', 'bookmaker', 'legacy_unknown'):
+            raise ValueError('Ismeretlen időbélyegforrás')
+        p['source_scope'] = value['source_scope']
     if utc(cutoff) - utc(p['available_at']) > timedelta(minutes=MAX_AGE_MINUTES[stage]):
         raise ValueError('Elavult piaci adat')
     return {**p, **no_vig(value['over_odds'], value['under_odds']),

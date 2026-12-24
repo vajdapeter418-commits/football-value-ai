@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from forecast_cloud import restore_journal
 from forecast_journal import utc, digest
-from odds_radar.core import safe_price
+from odds_radar.core import provider_timestamp, safe_price
 from .core import fixture, market_forecast
 from .model import load_history
 
@@ -115,10 +115,13 @@ def prices(event, fx, books, t):
             odds = {o.get('name'):o.get('price') for o in sides}
             if len(sides)!=2 or set(odds)!={'Over','Under'} or not all(map(safe_price,odds.values())):
                 continue
+            stamp, scope = provider_timestamp(book, m)
+            if stamp is None:
+                continue
             q = dict(fixture_id=fx['id'], kickoff=fx['kickoff'], book=name, line=2.5,
                      period='regulation', over_odds=odds['Over'], under_odds=odds['Under'],
                      source='odds_radar_totals', reference=f"{fx['id']}:{name}:{t.isoformat()}",
-                     observed_at=t.isoformat(), available_at=m.get('last_update'), verified=True)
+                     observed_at=t.isoformat(), available_at=stamp.isoformat(), source_scope=scope, verified=True)
             try:
                 pair = market_forecast(q, fx, t)
             except (TypeError, ValueError):

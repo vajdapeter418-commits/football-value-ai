@@ -76,7 +76,7 @@ function rowFor(e,s){
  let od=elem("div","odds",price(s.first)+" → "+price(s.last)),ch=elem("div","change "+(s.change===null?"flat":s.change<0?"down":s.change>0?"up":"flat"),change(s.change));
  if(s.reversal)n.append(elem("span","flag","↶"));
  let key=[e.id,s.book,s.market,s.outcome].join("|"),details=elem("div","detail"),canvas=elem("canvas");
- details.append(elem("div","desc","Minták: "+s.samples+" · Utolsó rögzítés: "+format(s.captured)),elem("div","desc","Forrás utolsó frissítése: "+format(s.source_time)),canvas);
+ details.append(elem("div","desc","Minták: "+s.samples+" · Utolsó rögzítés: "+format(s.captured)),elem("div","desc","Forrás utolsó frissítése: "+format(s.source_time)+" · "+({market:"piaci idő",bookmaker:"irodai idő"}[s.source_scope]||"ismeretlen pontosság")),canvas);
  const btn=elem("button");btn.setAttribute("aria-label",s.book_title+" "+market(s)+" "+s.outcome+" grafikon");
  btn.append(b,od,ch);line.append(btn);wrap.append(line,details);
  function show(){details.classList.toggle("open",expanded.has(key));btn.setAttribute("aria-expanded",expanded.has(key));if(expanded.has(key))requestAnimationFrame(()=>draw(canvas,s.history));}

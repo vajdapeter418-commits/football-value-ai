@@ -58,6 +58,19 @@ A Streamlit csak megjeleníti a gyűjtő állapotát a privát Napló fülön.
   A végleges eredményt nem írjuk át. A T-15 értékelése egy meccset egyszer
   számol, a hiányos meccsek a nevezőben maradnak.
 
+## Az odds időbélyegének pontossága
+
+Elsődleges a piaci `last_update` (`source_scope=market`). Ha a mező hiányzik,
+üres vagy null, az azonos fogadóiroda `last_update` mezője használható
+(`source_scope=bookmaker`). Ez az iroda más piacainak változását is tükrözheti.
+A hibás, jövőbeli vagy túl régi piaci időt frissebb irodai idő sem írja felül.
+Az irodai időre azonos fáziskorlátok vonatkoznak. A rögzítési idő nem forrásidő.
+
+Az új `observation_times` kiegészítő tábla az eredeti Radar-sorok átírása
+nélkül tárolja az időbélyeg szintjét. A korábbi időbélyegek ismeretlen
+pontosságúak (`legacy_unknown`). Azonos pár két oldalának időpontja és
+pontossági szintje is egyezzen.
+
 ## Közös keret
 
 A budapesti napi plafon 36, a hívó ennél kisebb limitje is érvényes.
@@ -67,6 +80,15 @@ páros x-requests-used és x-requests-remaining fejléc összege. Érvényesség
 keretre csökkenhet, nagyobbra automatikusan nem nő. A tényleges előfizetési
 fordulónapot és keretet éles válasz nélkül nem igazoltuk. Más fordulónap
 esetén a helyi keret a szükségesnél korábban is leállíthatja a gyűjtést.
+
+Hiányzó vagy lejárt havi adatnál a fizetős kérés előtt a Radar a közös
+szolgáltatói záron belül díjmentes `GET /v4/sports/` kéréssel ellenőrzi a
+keretet. Egy régi, önmagában tárolt nulla egyenleg sem akadályozza ezt.
+Az automatikus keretfrissítést percenként legfeljebb egyszer kísérli meg.
+Hálózati hiba, érvénytelen lista vagy hiányos fejlécpár esetén az állapot
+`quota_unknown`. Nincs foglalás vagy oddslekérés, az időzített figyelő
+a következő esedékes alkalommal újrapróbálhatja. Az igazoltan elégtelen
+keret `quota` állapotot ad és leállítja a figyelőt.
 
 A napi és havi ellenőrzés és a foglalás egyetlen tranzakció. A fizetős Radar
 hívások is friss megerősítést igényelnek. Hiányzó fejléceknél a katalógus

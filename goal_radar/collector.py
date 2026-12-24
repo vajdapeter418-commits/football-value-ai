@@ -26,7 +26,7 @@ def movements(entries):
             key = identity(p['fixture']), q['book']
             old = previous.get(key)
             rows.append(dict(fixture=p['fixture'], stage=p['stage'], book=q['book'],
-                             over=q['over_odds'], under=q['under_odds'],
+                             over=q['over_odds'], under=q['under_odds'], source_scope=q.get('source_scope'),
                              delta_over=q['over_odds']-old['over_odds'] if old else None,
                              delta_under=q['under_odds']-old['under_odds'] if old else None))
             previous[key] = q
@@ -157,7 +157,8 @@ class Collector:
                     bookmakers=','.join(self.api.books), oddsFormat='decimal',
                     eventIds=','.join(sorted(wanted))), estimate=1)
                 if events is None:
-                    self.db.meta('gr:error','quota_or_busy')
+                    budget = self.db.monthly_budget(self.clock())
+                    self.db.meta('gr:error','quota_or_busy' if budget['fresh'] else 'quota_unknown')
                 for e in events or []:
                     if isinstance(e,dict) and e.get('id') in wanted:
                         received[e['id']] = e if e['id'] not in received else None

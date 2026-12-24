@@ -38,18 +38,36 @@ def lease(store, name, clock, seconds):
                     db.execute("DELETE FROM meta WHERE key=?", (key,))
 
 
+def _plan(db):
+    try:
+        plan = json.loads(_get(db, 'subscription') or '{}')
+    except ValueError:
+        return {}
+    if (not isinstance(plan, dict) or type(plan.get('observed')) not in (int,float)
+            or any(type(plan.get(k)) is not int or plan[k] < 0 for k in ('limit','local','used'))):
+        return {}
+    return plan
+
+
+def _number(value):
+    return isinstance(value, str) and value.isascii() and value.isdigit() and len(value)<=18
+
+
 def observe(store, headers, t):
     """Never infer a new allowance from a lone remaining header."""
     used, left = (headers.get(k, '') for k in ('x-requests-used', 'x-requests-remaining'))
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        if left.isdigit():
-            _set(db, "remaining", int(left))
-        if not (used.isdigit() and left.isdigit()):
+        if not (_number(used) and _number(left)):
+            # An incomplete pair cannot renew the plan or increase spending power.
+            prior = _get(db, "remaining")
+            if _number(left) and _number(prior) and int(left) < int(prior):
+                _set(db, "remaining", int(left))
             return
+        _set(db, "remaining", int(left))
         t = t.astimezone(timezone.utc)
         month = t.strftime('%Y-%m')
-        previous = json.loads(_get(db, 'subscription') or '{}')
+        previous = _plan(db)
         local = _charges(db, month)
         total = int(used) + int(left)
         floor = max(int(used), local)
@@ -73,9 +91,10 @@ def balance(db, t):
     t = t.astimezone(timezone.utc)
     month = t.strftime('%Y-%m')
     local = _charges(db, month)
-    plan = json.loads(_get(db, 'subscription') or '{}')
-    if plan.get('month') != month:
+    plan = _plan(db)
+    remaining = _get(db, 'remaining')
+    if (plan.get('month') != month or not _number(remaining)
+            or not 0 <= t.timestamp()-plan['observed'] < timedelta(hours=24).total_seconds()):
         return dict(month=month, local=local, limit=None, left=None, fresh=False)
-    left = min(int(_get(db, 'remaining') or 0), plan['limit']-max(local, plan['used']+local-plan['local']))
-    return dict(month=month, local=local, limit=plan['limit'], left=max(0, left),
-                fresh=0 <= t.timestamp()-plan['observed'] < timedelta(hours=24).total_seconds())
+    left = min(int(remaining), plan['limit']-max(local, plan['used']+local-plan['local']))
+    return dict(month=month, local=local, limit=plan['limit'], left=max(0, left), fresh=True)

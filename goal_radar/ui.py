@@ -114,8 +114,10 @@ def daily_overview(store, saved, demo=False):
             def price(value, change):
                 return f'{value:.2f}' + (f' ({change:+.2f})' if change is not None else '')
             st.caption('Zárójelben az előző, azonos irodájú megfigyeléshez képesti változás.')
+            st.caption('Az időbélyeg szintje az iroda neve alatt látható. Az irodai idő több piacra vonatkozhat.')
+            scopes = {'market':'piaci', 'bookmaker':'irodai'}
             compact_table(['Iroda','Fázis','Over','Under'], [
-                (q['book'],q['stage'],price(q['over'],q['delta_over']),price(q['under'],q['delta_under']))
+                (f"{q['book']} ({scopes.get(q['source_scope'], 'ismeretlen')})",q['stage'],price(q['over'],q['delta_over']),price(q['under'],q['delta_under']))
                 for q in series])
 
 
