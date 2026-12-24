@@ -64,7 +64,7 @@ class SnapshotStore:
             previous = row['entry_hash']
         return previous, rows
 
-    def register(self, fx, *, include_t5=False, clock=now):
+    def register(self, fx, *, include_t5=False, clock=now, automated=False):
         fx = fixture(fx)
         with self.backend.connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -77,7 +77,8 @@ class SnapshotStore:
                 other = json.loads(row['payload'])['fixture']
                 if identity(other) == identity(fx) or match_key(other) == match_key(fx):
                     raise ValueError('Már regisztrált mérkőzés')
-            payload = {'fixture': fx, 'registered_at': registered.isoformat(), 'stages': list(stages)}
+            payload = {'fixture': fx, 'registered_at': registered.isoformat(), 'stages': list(stages),
+                       'automated': automated is True}
             hashed = digest({'previous_hash': previous, 'payload': payload})
             db.execute('INSERT INTO goal_radar_registry VALUES (?,?,?,?,?)',
                        (len(rows)+1, identity(fx), canonical(payload), previous, hashed))
@@ -161,7 +162,7 @@ class SnapshotStore:
         return [{'entry_hash': r['entry_hash'], 'recorded_at': r['recorded_at'],
                  'payload': json.loads(r['payload'])} for r in rows]
 
-    def settle(self, fx, *, home_goals, away_goals, final_at, source, reference, clock=now):
+    def settle(self, fx, *, home_goals, away_goals, final_at, source, reference, clock=now, automated=False):
         from .core import fixture, text
         fx = fixture(fx)
         if any(type(x) is not int or x < 0 for x in (home_goals, away_goals)):
@@ -183,7 +184,7 @@ class SnapshotStore:
             body = {'fixture': fx, 'home_goals': home_goals, 'away_goals': away_goals,
                     'final_at': final.isoformat(), 'recorded_at': recorded.isoformat(),
                     'source': text(source), 'reference': text(reference),
-                    'verification_scope': 'operator_attestation'}
+                    'verification_scope': 'csv_exact_kickoff_and_teams' if automated else 'operator_attestation'}
             key = identity(fx)
             if any(r['fixture_key'] == key for r in rows):
                 raise ValueError('Az eredmény már rögzített; automatikus javítás tiltott')

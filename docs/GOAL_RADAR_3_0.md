@@ -8,12 +8,11 @@ fogadásküldés, tétméret, pénzmozgás vagy automatikus deploy.
 - Ellenőrzött main: `ebdc64c03de70caa7155ebba9a33e19c4e86c39c`.
 - Ellenőrzött #20 head: `ba3e8ed1ddaca5da1a5a7ec5a99be7538a1f4488`,
   `feature/goal-markets-only`, nyitott draft.
-- A #20 átalakítja a közös főoldalt, `goal_markets.py`-t, több ligát és az általános
-  napló/Radar kódot. E fejlesztés ezeket **nem módosítja és nem másolja át**.
-- Ez a PR csak új fájlokat ad a mainhez; a #20 érintett fájljaival nincs átfedés.
-  A kiegészítést a #20 head kódja mellé is bemásoltuk és offline teszteltük.
-  A többi nyitott #4/#5/#13/#14/#15 PR fájllistája is ellenőrizve: nincs
-  érintett közös fájl. Az ottani modell-, piaci kutatási és TESZT-rendszereket nem fejlesztjük párhuzamosan.
+- Az automatikus gyűjtő és a közös kreditvédelem leírása a
+  [gyűjtési útmutatóban](GOAL_RADAR_COLLECTOR.md) található. Az éles indítás tiltott.
+- A #20 és a #21 is érinti az `odds_radar/core.py` fájlt. Az offline integrációs
+  teszt a közös alaptól számított #21 módosítást alkalmazza a #20 fájljaira.
+  A #20 gólpiaci módosításai és a #21 megosztott kreditvédelme együtt futnak.
 - A meglévő `streamlit_app.becsles` importálódik, változatlanul. A modul importja
   nem futtatja a főoldalt, FPL-t vagy API-letöltést. A jövőben megváltozó modell
   új kódhash-t és külön prospektív protokollt igényel; eltérő hasheket nem poolozunk.

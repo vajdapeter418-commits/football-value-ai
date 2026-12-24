@@ -58,3 +58,14 @@ class GoalRadarRuntimeTests(unittest.TestCase):
             self.assertFalse(app.exception or app.error)
             self.assertTrue(any(str(m.value)=='280' for m in app.metric))
             self.assertTrue(app.get('vega_lite_chart') or app.get('arrow_vega_lite_chart'))
+
+    def test_mobile_calibration_axis_and_status(self):
+        from goal_radar.ui import calibration_chart
+        chart = calibration_chart([dict(lower=.3,upper=.4,predicted=.35,observed=1)])
+        y = chart.to_dict()['encoding']['y']
+        self.assertEqual(y['scale']['domain'], [0,1])
+        self.assertEqual(y['axis']['values'], [0,.25,.5,.75,1])
+        self.assertEqual(y['axis']['format'], '.0%')
+        app = AppTest.from_file(str(Path(__file__).parents[1]/'goal_radar_preview.py')).run(timeout=20)
+        self.assertTrue(any(v.value=='Napi áttekintés' for v in app.subheader))
+        self.assertTrue(any('0 / 36' in v.value for v in app.markdown))

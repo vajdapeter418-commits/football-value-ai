@@ -101,7 +101,10 @@ class Store:
         with self.connect() as db:
             return db.execute("SELECT COALESCE(SUM(charged),0) AS total FROM usage WHERE day=?", (day,)).fetchone()["total"]
 
-    def reserve(self, scope, estimate, daily_limit, t):
+    def reserve(self, scope, estimate, daily_limit, t, *, verified=False):
+        from odds_radar.budget import balance as monthly_balance
+        if type(estimate) is not int or estimate <= 0:
+            raise ValueError("Invalid credit estimate")
         day = t.astimezone(BUD).date().isoformat()
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -111,7 +114,12 @@ class Store:
                 balance = int(remaining["value"]) - estimate
                 if balance < 0:
                     return None
-            if used + estimate > daily_limit:
+            month = monthly_balance(db, t)
+            if (verified or db.execute("SELECT 1 FROM meta WHERE key='subscription'").fetchone()) and not month['fresh']:
+                return None
+            if month['left'] is not None and estimate > month['left']:
+                return None
+            if used + estimate > min(36, daily_limit):
                 return None
             if remaining:
                 db.execute("UPDATE meta SET value=? WHERE key='remaining'", (str(balance),))
@@ -255,31 +263,37 @@ class ProviderError(Exception):
     pass
 
 class API:
-    def __init__(self, key, store, books, daily_limit):
+    def __init__(self, key, store, books, daily_limit, *, clock=now):
+        self.clock = clock
         self.key, self.store, self.books, self.daily_limit = key, store, books, daily_limit
 
     def request(self, path, params, estimate=0):
+        from odds_radar.budget import lease
+        with lease(self.store, 'provider', self.clock, 90) as acquired:
+            if not acquired:
+                return None
+            return self._request(path, params, estimate)
+
+    def _request(self, path, params, estimate):
+        from odds_radar.budget import observe
         reservation = None
         if estimate:
             if int(self.store.setting("remaining", "999999")) < estimate:
                 self.store.meta("state", "API-keret elfogyott vagy túl alacsony")
                 return None
-            reservation = self.store.reserve(path, estimate, self.daily_limit, now())
+            reservation = self.store.reserve(path, estimate, self.daily_limit, self.clock(), verified=True)
             if reservation is None:
-                self.store.meta("state", "Napi saját kreditkorlát elérve")
+                self.store.meta("state", "Napi vagy havi kreditkorlát, illetve hiányzó friss keretadat")
                 return None
         url = API_ROOT + path + "?" + urlencode({**params,"apiKey":self.key})
         try:
             with urlopen(Request(url, headers={"Accept":"application/json","User-Agent":"FootballOddsRadar/1.0"}),timeout=15) as resp:
                 data = json.load(resp)
                 headers = resp.headers
-                for header, key in (("x-requests-remaining","remaining"),("x-requests-used","provider_used")):
-                    value = headers.get(header)
-                    if value and value.isdigit():
-                        self.store.meta(key,value)
                 actual = headers.get("x-requests-last")
                 if reservation:
                     self.store.finish(reservation,int(actual) if actual and actual.isdigit() else None,"ok")
+                observe(self.store, headers, self.clock())
                 return data
         except HTTPError as exc:
             value = exc.headers.get("x-requests-remaining")

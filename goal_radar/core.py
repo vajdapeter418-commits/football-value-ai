@@ -103,7 +103,7 @@ def ai_forecast(value, fx, cutoff):
 
 
 def snapshot(*, fx, stage, captured, history, history_source, dataset_kind='offline_fixture',
-             market=None, external_ai=None, evidence=(), include_t5=False, estimate=None):
+             market=None, markets=None, external_ai=None, evidence=(), include_t5=False, estimate=None):
     fx = fixture(fx)
     captured = utc(captured)
     if dataset_kind not in ('offline_fixture', 'historical_replay', 'prospective'):
@@ -127,6 +127,9 @@ def snapshot(*, fx, stage, captured, history, history_source, dataset_kind='offl
             'external_ai': ai_forecast(external_ai, fx, captured) if external_ai else None,
             'features': features, 'combined_forecast': None,
             'policy': 'no_fitted_weights_or_validated_thresholds; no_bets_or_transfers'}
+    if markets is not None:
+        body['markets'] = [market_forecast(q, fx, captured) for q in sorted(markets, key=lambda x:x['book'])]
+        body['market'] = body['markets'][0] if body['markets'] else None
     validate_snapshot(body)
     return body
 
@@ -162,6 +165,12 @@ def validate_snapshot(body):
     for field in ('model_version', 'model_code_hash', 'history_hash', 'gh', 'gv'):
         if model.get(field) != replay[field]:
             raise ValueError(f'Nem reprodukálható modelladat: {field}')
+    if 'markets' in body:
+        quotes = body['markets']
+        books = [q['book'] for q in quotes]
+        if (books != sorted(set(books)) or body['market'] != (quotes[0] if quotes else None)
+                or any(market_forecast(q, fx, t) != q for q in quotes)):
+            raise ValueError('Hibás többirodás minta')
     if body['market'] is not None:
         normalized = market_forecast(body['market'], fx, t)
         if normalized != body['market']:

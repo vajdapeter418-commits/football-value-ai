@@ -1,0 +1,222 @@
+"""Entirely synthetic transport, clock and stores, including worker restarts."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from importlib.util import find_spec
+from io import BytesIO
+from pathlib import Path
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+from urllib.parse import urlsplit, parse_qs
+import json
+import tempfile
+
+from forecast_journal import Journal
+from odds_radar import core
+from odds_radar.budget import observe, lease
+from goal_radar.collector import Collector, movements, overview
+from goal_radar.sources import prices, event_fixture, parse_csv
+from goal_radar.storage import SnapshotStore
+from goal_radar import worker
+
+RAW = (Path(__file__).parent/'fixtures/goal_radar/synthetic_history.csv').read_bytes()
+K = datetime(2027,2,27,16,tzinfo=timezone.utc)
+START = K.replace(hour=5)
+
+
+class Offline(TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.store = core.Store(self.folder/'radar.sqlite')
+        self.t = START
+        self.cost = 0
+        self.paid = []
+        self.events = [dict(id='abc',sport_key='soccer_epl', sport_title='Premier League',
+                            commence_time=core.iso(K), home_team='Demo A',away_team='Demo B')]
+        self.enterContext(patch('urllib.request.urlopen',side_effect=AssertionError('network')))
+        self.enterContext(patch('odds_radar.core.urlopen',side_effect=self.respond))
+
+    def respond(self, request, timeout):
+        path = urlsplit(request.full_url)
+        if path.path.endswith('/sports/'):
+            value = [{'key':'soccer_epl'}, {'key':'basketball_test'}]
+        elif path.path.endswith('/events'):
+            value = self.events
+        else:
+            self.assertTrue(path.path.endswith('/soccer_epl/odds'))
+            params = parse_qs(path.query)
+            self.assertEqual(params['markets'], ['totals'])
+            self.paid.append(params['eventIds'][0])
+            self.cost += 1
+            value = [dict(e,bookmakers=[
+                dict(key=name,title=name,markets=[dict(key='totals',last_update=core.iso(self.t),
+                     outcomes=[dict(name='Over',point=2.5,price=1.8+self.cost/100),
+                               dict(name='Under',point=2.5,price=2.1),
+                               dict(name='Over',point=3.5,price=3)])])
+                for name in ['a','b']]) for e in self.events]
+        response = BytesIO(json.dumps(value).encode())
+        response.headers = {'x-requests-used':str(self.cost),'x-requests-remaining':str(75-self.cost),
+                            'x-requests-last':str(int(path.path.endswith('/odds')))}
+        return response
+
+    def csv(self, url):
+        self.assertEqual(url,'https://www.football-data.co.uk/mmz4281/2627/E0.csv')
+        if self.t < K+timedelta(hours=2):
+            return RAW
+        return RAW.replace(b'FTAG',b'FTAG,Time')+b'E0,27/02/2027,Demo A,Demo B,2,1,16:00\n'
+
+    def cycle(self, **kw):
+        api = core.API('synthetic',self.store,['a','b'],36,clock=lambda:self.t)
+        return Collector(api,self.csv,include_t5=True,**kw).cycle()
+
+    def full_day(self):
+        self.cycle()
+        log = SnapshotStore(self.store)
+        self.assertEqual(len(log.registrations()),1)
+        for minutes in (540,60,15,5):
+            self.t = K-timedelta(minutes=minutes)
+            self.cycle()
+            self.cycle()
+        self.assertEqual(len(self.paid),4)
+        self.assertEqual(len(log.snapshots()),4)
+        rows = movements(log.snapshots())
+        self.assertEqual(len(rows),8)
+        self.assertAlmostEqual(rows[-1]['delta_over'],.01)
+        self.assertTrue(all(v is None for v in log.snapshots()[0]['payload']['features'].values()))
+        self.assertEqual(overview(self.store,self.t)['used'],4)
+        self.t = K+timedelta(hours=2)
+        self.assertEqual(self.cycle()['evaluated'],1)
+        self.assertIsNotNone(self.cycle()['brier'])
+        self.assertEqual(len(log.results()),1)
+        self.assertEqual(self.store.used('2027-02-27'),4)
+
+    def test_sqlite_restart_and_settle(self):
+        self.full_day()
+
+    @skipUnless(find_spec('pgserver') and find_spec('psycopg'),'local PostgreSQL unavailable')
+    def test_postgres_restart_and_settle(self):
+        import pgserver
+        from odds_radar.cloud import CloudStore
+        server = pgserver.get_server(self.folder/'pg')
+        self.addCleanup(server.cleanup)
+        self.store = CloudStore(server.get_uri(),self.folder/'absent')
+        self.addCleanup(self.store.pool.close)
+        self.full_day()
+        other = CloudStore(server.get_uri(),self.folder/'absent')
+        self.addCleanup(other.pool.close)
+        observe(self.store,{'x-requests-used':'74','x-requests-remaining':'1'},self.t)
+        with ThreadPoolExecutor(2) as pool:
+            claims = list(pool.map(lambda db:db.reserve('concurrent',1,36,self.t),[self.store,other]))
+        self.assertEqual(sum(r is not None for r in claims),1)
+
+    def test_missing_and_alias(self):
+        self.events += [dict(self.events[0],id='alias'),dict(self.events[0],id='bad',home_team='Unknown')]
+        self.cycle()
+        self.assertCountEqual([v['status'] for v in overview(self.store,self.t)['catalogue'].values()],
+                              ['registered','alias','insufficient_history'])
+        self.t = K
+        self.cycle()
+        self.cycle()
+        self.assertEqual(len(SnapshotStore(self.store).registrations()[0]['misses']),4)
+        self.assertFalse(self.paid)
+
+    def test_shared_daily_monthly_and_lock(self):
+        with lease(self.store,'goal-worker',lambda:self.t,60):
+            self.assertEqual(self.cycle(),{'status':'busy'})
+        self.assertIsNone(self.store.reserve('a',1,36,self.t,verified=True))
+        observe(self.store,{'x-requests-used':'73','x-requests-remaining':'2'},self.t)
+        with ThreadPoolExecutor(5) as pool:
+            claims = list(pool.map(lambda i:core.Store(self.store.path).reserve(str(i),1,36,self.t),range(5)))
+        self.assertEqual(sum(r is not None for r in claims),2)
+        self.assertIsNone(self.store.reserve('next',1,36,self.t+timedelta(days=1)))
+        self.t = self.t.replace(month=3)
+        self.assertIsNone(self.store.reserve('next',1,36,self.t,verified=True))
+        observe(self.store,{'x-requests-used':'0','x-requests-remaining':'75'},self.t)
+        self.assertIsNotNone(self.store.reserve('next',36,100,self.t))
+        self.assertIsNone(self.store.reserve('overflow',1,100,self.t))
+
+    def test_disabled_even_with_flag(self):
+        with patch('sys.argv',['worker','--live']),patch.dict('os.environ',{},clear=True):
+            worker.main()
+
+    def test_journal_reuse_and_tamper(self):
+        j=Journal(':memory:')
+        self.addCleanup(j.close)
+        with patch('forecast_journal.now',return_value=self.t):
+            e=j.capture(RAW,fixture_id='abc',home='Demo A',away='Demo B',season='2026/27',
+                        kickoff=K,source_url='https://www.football-data.co.uk/mmz4281/2627/E0.csv')
+        archive=j.export()
+        self.cycle(journal=archive)
+        self.t=K-timedelta(minutes=15)
+        self.cycle(journal=archive)
+        body=SnapshotStore(self.store).snapshots()[0]['payload']
+        self.assertEqual(body['history_source']['reference'],e['entry_hash'])
+        archive['entries'][0]['entry_hash']='bad'
+        with self.assertRaises(ValueError):
+            self.cycle(journal=archive)
+
+    def test_stale_headers_cannot_refund_uncertain_spend(self):
+        headers={'x-requests-used':'73','x-requests-remaining':'2'}
+        observe(self.store,headers,self.t)
+        self.store.reserve('pilot',2,36,self.t)
+        observe(self.store,headers,self.t)
+        self.assertIsNone(self.store.reserve('goal',1,36,self.t))
+        self.assertEqual(overview(self.store,self.t)['month']['left'],0)
+
+    def test_quota_block_does_not_invent_market(self):
+        self.cost=75
+        self.cycle()
+        self.t=K-timedelta(minutes=15)
+        self.cycle()
+        self.assertFalse(self.paid)
+        body=SnapshotStore(self.store).snapshots()[0]['payload']
+        self.assertEqual(body['markets'],[])
+        self.assertIsNone(body['market'])
+        self.assertEqual(body['market_absence'],'quota_or_busy')
+
+    def test_timing_and_identity_for_result(self):
+        self.cycle()
+        self.t=K-timedelta(minutes=15)
+        self.cycle()
+        self.t=K+timedelta(hours=2)
+        raw=self.csv('https://www.football-data.co.uk/mmz4281/2627/E0.csv')
+        with patch.object(self,'csv',return_value=raw.replace(b'16:00',b'16:30')):
+            self.cycle()
+        self.assertEqual(SnapshotStore(self.store).results(),[])
+        with self.assertRaises(ValueError):
+            parse_csv(RAW.replace(b'01/08/2026',b'01/08/2025'),event_fixture(self.events[0]),self.t)
+
+    def test_no_late_backfill_or_reschedule(self):
+        self.cycle()
+        self.t=K-timedelta(minutes=60)
+        def delayed(request,timeout):
+            if '/odds?' in request.full_url:
+                self.t+=timedelta(minutes=6)
+            return self.respond(request,timeout)
+        with patch('odds_radar.core.urlopen',side_effect=delayed):
+            self.cycle()
+        self.cycle()
+        log=SnapshotStore(self.store)
+        self.assertEqual(log.registrations()[0]['misses']['T-60']['reason'],'late_response')
+        self.t=K-timedelta(minutes=15)
+        self.events[0]['commence_time']=core.iso(K+timedelta(hours=1))
+        self.cycle()
+        self.cycle()
+        self.assertEqual(log.snapshots(),[])
+
+    def test_two_fixtures_share_request_and_duplicate_pairs_are_excluded(self):
+        self.events.append(dict(self.events[0],id='def',home_team='Demo B',away_team='Demo A'))
+        self.cycle()
+        self.t=K-timedelta(minutes=15)
+        self.cycle()
+        self.assertEqual(self.paid,['abc,def'])
+        self.assertEqual(len(SnapshotStore(self.store).snapshots()),2)
+        with self.store.connect() as db:
+            rows=db.execute('SELECT DISTINCT market FROM observations').fetchall()
+            self.assertEqual([r['market'] for r in rows],['Gól 2.5'])
+        market=dict(key='totals',last_update=core.iso(self.t),
+                    outcomes=[dict(name='Over',point=2.5,price=1.8),dict(name='Under',point=2.5,price=2)])
+        fx=event_fixture(self.events[0])
+        for bad in ([market,market],[dict(market,last_update=None)],
+                    [dict(market,last_update=core.iso(self.t-timedelta(minutes=6)))]):
+            event=dict(self.events[0],bookmakers=[dict(key='a',markets=bad)])
+            self.assertEqual(prices(event,fx,['a'],self.t),[])

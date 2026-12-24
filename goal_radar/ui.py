@@ -40,7 +40,7 @@ def private_store(fingerprint, _url, _legacy):
 def mobile_layout():
     st.html("""
     <style>
-    .gr-table {width:100%; table-layout:fixed; font-size:0.875rem}
+    .gr-table {width:100%; table-layout:fixed; font-size:1rem}
     .gr-table th, .gr-table td {padding:6px 3px; text-align:right; overflow-wrap:anywhere}
     .gr-table th:first-child, .gr-table td:first-child {text-align:left; width:33%}
     .gr-table tr {border-bottom:1px solid #90909055}
@@ -48,10 +48,12 @@ def mobile_layout():
       .stMainBlockContainer {padding:4rem 1rem 2rem}
       .stMain h1 {font-size:clamp(1.35rem,6.6vw,1.9rem)}
       .stMain h2, .stMain h3 {font-size:1.2rem}
-      .stMain p, .stMain small {overflow-wrap:anywhere}
+      .stMain p, .stMain small, .stMain .gr-table td, .stMain .gr-table th {
+        overflow-wrap:anywhere; font-size:1rem; line-height:1.45
+      }
       .stMain [role=tablist] {gap:4px}
       .stMain [role=tab] {flex:1; min-height:46px}
-      .stMain [role=tab] p {font-size:0.85rem}
+      .stMain [role=tab] p {font-size:1rem}
       .stMain button, .stMain [role=radiogroup] label, .stMain .stCheckbox label,
       .stMain [data-baseweb=select] > div {min-height:44px}
       .stMain .stButton button, .stMain .stDownloadButton button {width:100%; white-space:normal}
@@ -68,6 +70,69 @@ def compact_table(headers, rows):
     body = ''.join(f"<tr>{cells('td', row)}</tr>" for row in rows)
     st.html(f"""<table class="gr-table"><thead><tr>{cells('th', headers)}</tr></thead>
                 <tbody>{body}</tbody></table>""")
+
+
+def daily_overview(store, saved, demo=False):
+    from .collector import movements, overview
+    from .core import BUD
+    t = datetime.now(timezone.utc)
+    info = overview(store.backend, t)
+    month = info['month']
+    state = info['status']
+    st.subheader('Napi áttekintés')
+    st.caption(f"{info['day']} · Budapest")
+    if demo or not state:
+        st.write('Automatikus gyűjtés kikapcsolva.' if demo else 'Nincs gyűjtőállapot.')
+    else:
+        last = datetime.fromisoformat(state['at'])
+        st.write('Friss állapot' if t-last < timedelta(minutes=5) else 'Elavult állapot')
+        st.caption(f"Utolsó ciklus · {last.astimezone(BUD):%Y-%m-%d %H:%M}")
+        if state['error']:
+            st.warning(f"Gyűjtési hiba · {state['error']}")
+    st.write(f"Napi kreditfoglalás · {info['used']} / 36")
+    if month['fresh']:
+        st.write(f"Havi keret · {month['limit']} kredit · felhasználható {month['left']}")
+    else:
+        st.caption('Nincs friss, igazolt havi keret. Fizetős lekérés tiltva.')
+    st.caption(f"Havi helyi fogyasztás foglalásokkal · {month['local']}")
+    statuses = {'registered':'Regisztrált','alias':'Duplikált','late':'Elkésett',
+                'changed':'Módosult','insufficient_history':'Kevés adat'}
+    if info['catalogue']:
+        compact_table(['Kezdés','Meccs','Állapot'], [
+            (datetime.fromisoformat(v['fixture']['kickoff']).astimezone(BUD).strftime('%H:%M'),
+             f"{v['fixture']['home']} – {v['fixture']['away']}",statuses.get(v['status'],v['status']))
+            for v in sorted(info['catalogue'].values(), key=lambda x:x['fixture']['kickoff'])])
+    else:
+        st.caption('Ma még nincs automatikusan feltárt mérkőzés.')
+    matches = {}
+    for row in movements(saved):
+        f = row['fixture']
+        if datetime.fromisoformat(f['kickoff']).astimezone(BUD).date().isoformat()==info['day']:
+            matches.setdefault((f['league'],f['id'],f['home'],f['away']),[]).append(row)
+    for (league, event_id, home, away), series in matches.items():
+        with st.expander(f'{league} · {home} – {away} · {event_id}'):
+            def price(value, change):
+                return f'{value:.2f}' + (f' ({change:+.2f})' if change is not None else '')
+            st.caption('Zárójelben az előző, azonos irodájú megfigyeléshez képesti változás.')
+            compact_table(['Iroda','Fázis','Over','Under'], [
+                (q['book'],q['stage'],price(q['over'],q['delta_over']),price(q['under'],q['delta_under']))
+                for q in series])
+
+
+def calibration_chart(bins):
+    import altair as alt
+    import pandas as pd
+    points = pd.DataFrame([{'Sáv':f"{v['lower']:.0%}–{v['upper']:.0%}",
+                            'Forrás':label, 'Arány':v[key]}
+                           for v in bins for label,key in [('Becsült','predicted'),('Tény','observed')]])
+    return alt.Chart(points).mark_bar().encode(
+        x=alt.X('Sáv:N',sort=None,axis=alt.Axis(title=None,labelAngle=-90)),
+        xOffset='Forrás:N',
+        y=alt.Y('Arány:Q',scale=alt.Scale(domain=[0,1],nice=False),
+                axis=alt.Axis(format='.0%',values=[0,.25,.5,.75,1],title=None)),
+        color=alt.Color('Forrás:N',legend=alt.Legend(orient='bottom',title=None)),
+        tooltip=['Sáv:N','Forrás:N',alt.Tooltip('Arány:Q',format='.1%')]
+    ).properties(height=260).configure_axis(labelFontSize=14).configure_legend(labelFontSize=15)
 
 
 def report_ui(report):
@@ -99,11 +164,8 @@ def report_ui(report):
                 for k,label in labels.items() if group[k]['n']])
     st.subheader('Over 2,5 · kalibráció')
     st.caption('A modell becslése és a tényleges arány a nem üres valószínűségi sávokban.')
-    import pandas as pd
-    bins=report['overall']['statistical']['calibration']
-    chart=pd.DataFrame([{'Sáv':f"{v['lower']:.0%}–{v['upper']:.0%}",
-                         'Becsült':v['predicted'], 'Tény':v['observed']} for v in bins])
-    st.bar_chart(chart,x='Sáv',y=['Becsült','Tény'],stack=False,height=250)
+    st.altair_chart(calibration_chart(report['overall']['statistical']['calibration']),
+                    use_container_width=True, theme=None)
     with st.expander('Kalibrációs táblázatok'):
         for k,label in labels.items():
             values=report['overall'][k]['calibration']
@@ -262,6 +324,7 @@ def run(*, preview=False):
     with tabs[2]:
         if demo:
             saved=store.snapshots()
+            daily_overview(store, saved, demo=True)
             st.subheader('Mentett demóminták')
             st.caption('Csak ebben a munkamenetben láthatók. A demó nem számít prospektív mintának.')
             if saved:
@@ -279,12 +342,19 @@ def run(*, preview=False):
         if store:
             try:
                 saved=store.snapshots()
+                daily_overview(store, saved)
+                st.subheader('Prospektív tesztnapló')
                 registry=store.registrations()
                 report=prospective_report(saved,store.results(),registry)
                 report_ui(report)
                 if registry:
-                    st.json(report['phase_coverage'])
-                    st.dataframe(report['phases'])
+                    compact_table(['Fázis','Mentett','Kimaradt','Arány'],[
+                        (stage,r['captured'],r['missed'],f"{r['coverage']:.0%}")
+                        for stage,r in report['phase_coverage'].items()])
+                    with st.expander('Fázisok és kimaradási okok'):
+                        compact_table(['Meccs','Fázis','Állapot','Ok'],[
+                            (r['fixture']['id'],r['stage'],r['status'],r['reason'] or '–')
+                            for r in report['phases']])
                     missed = [p for p in report['phases'] if p['status']=='missed' and not p['reason_at']]
                     if missed and not demo:
                         index=st.selectbox('Kimaradt fázis', range(len(missed)),
