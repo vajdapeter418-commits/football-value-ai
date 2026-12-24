@@ -69,6 +69,10 @@ def match_key(fx):
     return tuple(fx[k] for k in ('league', 'season', 'home', 'away', 'kickoff'))
 
 
+def market_expired(quote, stage, cutoff):
+    return utc(cutoff) - utc(quote['available_at']) > timedelta(minutes=MAX_AGE_MINUTES[stage])
+
+
 def market_forecast(value, fx, cutoff):
     stage = next((s for s in STAGES if stage_open(fx['kickoff'], cutoff, s, True)), None)
     if stage is None:
@@ -84,7 +88,7 @@ def market_forecast(value, fx, cutoff):
         if value['source_scope'] not in ('market', 'bookmaker', 'legacy_unknown'):
             raise ValueError('Ismeretlen időbélyegforrás')
         p['source_scope'] = value['source_scope']
-    if utc(cutoff) - utc(p['available_at']) > timedelta(minutes=MAX_AGE_MINUTES[stage]):
+    if market_expired(p, stage, cutoff):
         raise ValueError('Elavult piaci adat')
     return {**p, **no_vig(value['over_odds'], value['under_odds']),
             'book': text(value['book']), 'fixture_id': fx['id'], 'kickoff': fx['kickoff'],

@@ -6,7 +6,7 @@ import json
 from datetime import timedelta
 
 from forecast_journal import canonical, digest, now, utc
-from .core import fixture, match_key, text, validate_snapshot, windows
+from .core import fixture, market_expired, match_key, text, validate_snapshot, windows
 
 SCHEMA = (
     '''CREATE TABLE IF NOT EXISTS goal_radar_misses (
@@ -151,6 +151,15 @@ class SnapshotStore:
                         raise ValueError('Ez a fázis már rögzítve van; felülírás tiltott')
                 if body['dataset_kind'] == 'prospective' and utc(row['recorded_at']) > recorded:
                     raise ValueError('Visszalépő óra')
+            # The transaction lock and chain verification may also take time.
+            if body['dataset_kind'] == 'prospective' and body['market']:
+                quotes = body.get('markets', [body['market']])
+                fresh = [q for q in quotes if not market_expired(q, body['stage'], recorded)]
+                if len(fresh) != len(quotes):
+                    body = dict(body, markets=fresh, market=fresh[0] if fresh else None)
+                    if not fresh:
+                        body['market_absence'] = 'odds_expired_before_save'
+                    validate_snapshot(body)
             hashed = digest({'previous_hash': previous, 'payload': body, 'recorded_at': recorded.isoformat()})
             db.execute('INSERT INTO goal_radar_snapshots VALUES (?,?,?,?,?,?)',
                        (len(rows)+1, key, canonical(body), recorded.isoformat(), previous, hashed))

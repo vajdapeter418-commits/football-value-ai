@@ -7,7 +7,7 @@ from forecast_journal import canonical, digest, utc
 from odds_radar.budget import balance, lease
 from odds_radar.core import ProviderError, api_iso, day_bounds
 from .adapters import radar_quotes
-from .core import BUD, match_key, snapshot, stage_open, windows
+from .core import BUD, market_expired, match_key, snapshot, stage_open, windows
 from .evaluation import prospective_report
 from .model import predict
 from .sources import (SPORT_TO_LEAGUE, csv_url, event_fixture, history_at,
@@ -151,6 +151,7 @@ class Collector:
                     self.db.attempt('bulk-event:'+i,t)
                     self.db.attempt('pilot:'+i,t)
         received = {}
+        request_error = None
         if wanted:
             try:
                 events = self.api.request(f'sports/{sport}/odds', dict(markets='totals',
@@ -158,12 +159,14 @@ class Collector:
                     eventIds=','.join(sorted(wanted))), estimate=1)
                 if events is None:
                     budget = self.db.monthly_budget(self.clock())
-                    self.db.meta('gr:error','quota_or_busy' if budget['fresh'] else 'quota_unknown')
+                    request_error = 'quota_or_busy' if budget['fresh'] else 'quota_unknown'
                 for e in events or []:
                     if isinstance(e,dict) and e.get('id') in wanted:
                         received[e['id']] = e if e['id'] not in received else None
             except ERRORS:
-                self.db.meta('gr:error','odds_unavailable')
+                request_error = 'odds_unavailable'
+            if request_error:
+                self.db.meta('gr:error', request_error)
         acquired = self.clock()
         for i,(fx,stage,history,source,quotes) in pending.items():
             key = identity(fx)+':'+stage
@@ -184,11 +187,24 @@ class Collector:
                             if o.get('point')==2.5]) for m in b['markets'] if m.get('key')=='totals'])
                             for b in e['bookmakers'] if b.get('key') in valid]
                         self.db.capture(dict(e,bookmakers=books), acquired, self.api.books)
-                body = snapshot(fx=fx, stage=stage, captured=acquired, history=history,
+                # Other fixtures and archive writes can consume the remaining quote lifetime.
+                captured = self.clock()
+                if not stage_open(fx['kickoff'], captured, stage, True):
+                    self.db.meta('gr:reason:'+key, 'late_response')
+                    continue
+                absence = 'no_fresh_complete_pair'
+                if quotes:
+                    quotes = [q for q in quotes if not market_expired(q, stage, captured)]
+                    if not quotes:
+                        absence = ('provider_odds_expired_before_capture' if i in received
+                                   else 'archived_odds_expired_before_capture')
+                elif i in wanted and request_error:
+                    absence = request_error
+                body = snapshot(fx=fx, stage=stage, captured=captured, history=history,
                                 history_source=source, markets=quotes, include_t5=stage=='T-5',
                                 dataset_kind='prospective')
                 if not quotes:
-                    body['market_absence'] = self.db.setting('gr:error') or 'no_fresh_complete_pair'
+                    body['market_absence'] = absence
                 self.log.save(body, clock=self.clock)
             except ERRORS:
                 self.db.meta('gr:reason:'+key, 'invalid_or_late_capture')

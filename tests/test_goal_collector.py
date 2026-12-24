@@ -108,6 +108,64 @@ class Offline(TestCase):
             claims = list(pool.map(lambda db:db.reserve('concurrent',1,36,self.t),[self.store,other]))
         self.assertEqual(sum(r is not None for r in claims),1)
 
+    def test_save_delay_preserves_pair_at_exact_limit(self):
+        self.cycle()
+        self.t = K - timedelta(minutes=15)
+        original = SnapshotStore.save
+
+        def delayed(log, body, clock):
+            self.t += timedelta(seconds=2)
+            return original(log, body, clock=clock)
+
+        books = []
+        for book, age in [('a', 299), ('b', 298)]:
+            market = dict(key='totals', last_update=core.iso(self.t - timedelta(seconds=age)),
+                          outcomes=[dict(name='Over', point=2.5, price=1.9),
+                                    dict(name='Under', point=2.5, price=2.0)])
+            books.append(dict(key=book, title=book, markets=[market]))
+        self.store.capture(dict(self.events[0], bookmakers=books), self.t, ['a', 'b'])
+        with patch.object(SnapshotStore, 'save', delayed):
+            self.cycle()
+        body = SnapshotStore(self.store).snapshots()[0]['payload']
+        self.assertEqual([q['book'] for q in body['markets']], ['b'])
+        self.assertEqual(body['market'], body['markets'][0])
+        self.assertNotIn('market_absence', body)
+        self.assertFalse(self.paid)
+
+    def test_archive_expires_during_other_event_request(self):
+        from goal_radar.core import MAX_AGE_MINUTES, windows
+
+        self.events.append(dict(self.events[0], id='other', home_team='Demo B', away_team='Demo A'))
+        self.cycle()
+
+        def delayed(request, timeout):
+            if urlsplit(request.full_url).path.endswith('/odds'):
+                self.t += timedelta(seconds=2)
+            return self.respond(request, timeout)
+
+        for stage, (start, _) in windows(K, True).items():
+            with self.subTest(stage=stage):
+                self.t = start
+                stamp = start - timedelta(minutes=MAX_AGE_MINUTES[stage]) + timedelta(seconds=1)
+                market = dict(key='totals', last_update=core.iso(stamp), outcomes=[
+                    dict(name='Over', point=2.5, price=1.9),
+                    dict(name='Under', point=2.5, price=2.0)])
+                event = dict(self.events[0], bookmakers=[dict(key='a', title='a', markets=[market])])
+                # Seed morning data too, outside Radar's normal one-hour write window.
+                with patch('odds_radar.core.within_window', return_value=True):
+                    self.store.capture(event, start, ['a', 'b'])
+                with patch('odds_radar.core.urlopen', side_effect=delayed):
+                    self.cycle()
+                self.assertEqual(self.paid[-1], 'other')
+                bodies = [e['payload'] for e in SnapshotStore(self.store).snapshots()]
+                matches = [p for p in bodies if p['fixture']['id']=='abc' and p['stage']==stage]
+                self.assertEqual(len(matches), 1)
+                body = matches[0]
+                self.assertTrue(body['statistical'])
+                self.assertEqual(body['markets'], [])
+                self.assertIsNone(body['market'])
+                self.assertEqual(body['market_absence'], 'archived_odds_expired_before_capture')
+
     def test_missing_and_alias(self):
         self.events += [dict(self.events[0],id='alias'),dict(self.events[0],id='bad',home_team='Unknown')]
         self.cycle()
