@@ -1,5 +1,7 @@
 # GOAL RADAR 3.0 – Neon Functions döntési jelentés
 
+> Frissítés a #23-as PR-ban. Az [inaktív prototípus](neon-prototype.md) tartalmazza az új költségmodellt, a mobilos STOP-ot és a csomagolást. Az alábbiak a korábbi állapotot dokumentálják.
+
 A #22 utáni 60f6f3a alapján a külön Linux-szerver kiváltható egy 24 órás próbához, ha a projekt régiója, Python-jogosultsága és szabad kerete megfelelő. A folyamatos havi működéshez a Free keret várhatóan kevés. Élesítésre még nincs jóváhagyás. A két LIVE_APPROVED érték False. Az új modul csak szintetikus próbát fogad, önálló belépési pontot, titkot, automatikus indítást és telepítési konfigurációt nem tartalmaz.
 
 ## Hivatalos források és korlátok

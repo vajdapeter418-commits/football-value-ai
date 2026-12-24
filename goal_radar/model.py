@@ -11,8 +11,7 @@ from . import VERSION
 
 
 def estimator():
-    # Importing the application does not execute its __main__ or fetch data.
-    from streamlit_app import becsles
+    from .poisson import becsles
     return becsles
 
 
