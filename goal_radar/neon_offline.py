@@ -33,12 +33,14 @@ def validate(trigger_id, header, event):
         raise HTTPException(400) from None
 
 
-def deliver(api, csv, trigger_id, header, event):
+def deliver(api, csv, trigger_id, header, event, *, controller=None):
     slot = validate(trigger_id, header, event)
     store = api.store
     state = read(store)
     if not state or state.get('synthetic') is not True:
         raise HTTPException(403)
+    if controller is not None and not controller.permits(trigger_id, state['id']):
+        return 'blocked'
     if slot < datetime.fromisoformat(state['start']):
         return 'early'
     prefix = 'neon:' + state['id']
@@ -57,13 +59,18 @@ def deliver(api, csv, trigger_id, header, event):
     return tick(api, csv)
 
 
+def idle_slot(cached, slot):
+    return cached is not None and cached[0] < slot < cached[1]
+
+
 class AdaptiveDelivery:
     """Bind to one immutable trial/store. A cold instance always reconciles."""
 
-    def __init__(self, trigger_id, make_api, csv):
+    def __init__(self, trigger_id, make_api, csv, *, controller=None):
         self.trigger_id = trigger_id
         self.make_api = make_api
         self.csv = csv
+        self.controller = controller
         self.interval = None
         self.finished = False
 
@@ -72,10 +79,10 @@ class AdaptiveDelivery:
         if self.finished:
             return "finished"
         cached = self.interval
-        if cached and cached[0] < slot < cached[1]:
+        if idle_slot(cached, slot):
             return 'idle'
         api = self.make_api()
-        outcome = deliver(api, self.csv, self.trigger_id, header, event)
+        outcome = deliver(api, self.csv, self.trigger_id, header, event, controller=self.controller)
         if outcome == 'active':
             self.interval = (slot, refresh(api.store, slot))
         elif outcome == "finished":
@@ -83,8 +90,8 @@ class AdaptiveDelivery:
         return outcome
 
 
-def offline_app(trigger_id, make_api, csv):
-    dispatch = AdaptiveDelivery(trigger_id, make_api, csv)
+def offline_app(trigger_id, make_api, csv, *, controller=None):
+    dispatch = AdaptiveDelivery(trigger_id, make_api, csv, controller=controller)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.post('/tick')
