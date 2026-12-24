@@ -1,0 +1,63 @@
+"""Synthetic ASGI factory only. No configured app, credentials or scheduler."""
+from datetime import datetime, timezone
+
+from fastapi import FastAPI, Header, HTTPException, Response
+from psycopg import Error
+from psycopg_pool import PoolTimeout
+
+from odds_radar.budget import begin_write, _get, _set
+from .trial import read, tick
+
+LIVE_APPROVED = False
+
+
+def deliver(api, csv, trigger_id, header, event):
+    """Called only behind Neon ingress in the proposed deployment."""
+    if not header:
+        raise HTTPException(401)
+    try:
+        trigger = event['trigger']
+        if (not trigger_id or trigger['id'] != trigger_id or trigger['type'] != 'schedule'
+                or event['invocation_id'] != header or event['version'] != 1):
+            raise HTTPException(403)
+        slot = datetime.fromisoformat(event['data']['scheduled_at'])
+        if slot.tzinfo is None or slot.second or slot.microsecond:
+            raise ValueError
+        slot = slot.astimezone(timezone.utc)
+    except (TypeError, KeyError, ValueError, OverflowError):
+        raise HTTPException(400) from None
+
+    store = api.store
+    state = read(store)
+    if not state or state.get('synthetic') is not True:
+        raise HTTPException(403)
+    if slot < datetime.fromisoformat(state['start']):
+        return 'early'
+    prefix = 'neon:' + state['id']
+    keys = [prefix + ':event:' + header, prefix + ':slot:' + slot.isoformat()]
+    # Commit BEFORE tick. A crash may lose this minute, never replay a charge.
+    with store.connect() as db:
+        begin_write(db)
+        if not 0 <= (api.clock() - slot).total_seconds() < 60:
+            return 'stale'
+        if _get(db, 'trial24:report'):
+            return 'finished'
+        if any(_get(db, key) for key in keys):
+            return 'duplicate'
+        for key in keys:
+            _set(db, key, '1')
+    return tick(api, csv)
+
+
+def offline_app(trigger_id, make_api, csv):
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.post('/tick')
+    def handle(event: dict, x_neon_trigger_invocation_id: str | None = Header(None)):
+        try:
+            deliver(make_api(), csv, trigger_id, x_neon_trigger_invocation_id, event)
+        except (Error, PoolTimeout):
+            return Response(status_code=503)
+        return Response(status_code=204)
+
+    return app
