@@ -4,7 +4,7 @@ from datetime import timedelta
 import json
 
 from forecast_journal import canonical, digest, utc
-from odds_radar.budget import balance, lease
+from odds_radar.budget import balance, lease, begin_write
 from odds_radar.core import ProviderError, api_iso, day_bounds
 from .adapters import radar_quotes
 from .core import BUD, market_expired, match_key, snapshot, stage_open, windows
@@ -66,6 +66,8 @@ class Collector:
         key = 'gr:csv:'+url
         if refresh and self.due(url, 3600):
             try:
+                with self.db.connect() as db:
+                    begin_write(db)
                 raw = self.read_csv(url)
                 parsed = parse_csv(raw, fx, self.clock())
                 self.db.meta(key, canonical(parsed))

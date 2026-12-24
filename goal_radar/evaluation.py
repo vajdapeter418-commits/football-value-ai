@@ -114,7 +114,7 @@ def walk_forward(records, *, estimate=None, stage_minutes=60):
     return report
 
 
-def prospective_report(snapshots, results, registrations=(), *, clock=now):
+def prospective_report(snapshots, results, registrations=(), *, clock=now, trial=None):
     """Predeclared T-15 protocol; count unique real fixtures, never replay/demo."""
     result_map={identity(r['fixture']):r for r in results}
     rows=[]
@@ -152,13 +152,28 @@ def prospective_report(snapshots, results, registrations=(), *, clock=now):
         for stage, (start, end) in bounds.items():
             status = ('captured' if (key, stage) in captures else
                       'missed' if as_of >= end else 'open' if as_of >= start else 'upcoming')
+            if trial:
+                first, deadline, stopped = trial
+                if end <= first or start >= deadline:
+                    status = 'outside'
+                elif (key, stage) in captures:
+                    if not captures[key, stage].get('market'):
+                        status = 'statistics_only'
+                elif (stopped or as_of >= deadline) and end > as_of:
+                    status = 'interrupted'
+            if stage == 'T-15':
+                target_status = status
             note = misses.get(stage, {})
             phases.append({'fixture': fx, 'stage': stage, 'status': status,
                            'reason_at': note.get('recorded_at'),
                            'reason': note.get('reason', 'no_snapshot_in_window') if status == 'missed' else None})
         p = captures.get((key, 'T-15'))
         if p is None:
-            skipped['missed_T-15' if as_of >= bounds['T-15'][1] else 'pending_T-15'] += 1
+            if target_status in ('outside', 'interrupted'):
+                eligible -= 1
+                skipped[target_status + '_T-15'] += 1
+            else:
+                skipped['missed_T-15' if target_status == 'missed' else 'pending_T-15'] += 1
             continue
         model_hashes.add(p['statistical']['model_code_hash'])
         result=result_map.get(key)
@@ -183,9 +198,20 @@ def prospective_report(snapshots, results, registrations=(), *, clock=now):
     report['phase_coverage'] = {}
     for stage in dict.fromkeys(r['stage'] for r in phases):
         counts = Counter(r['status'] for r in phases if r['stage'] == stage)
+        if trial:
+            report['phase_coverage'][stage] = phase_summary(counts)
+            continue
         total = sum(counts.values())
         report['phase_coverage'][stage] = {'registered': total, 'captured': counts['captured'],
             'missed': counts['missed'], 'coverage': counts['captured'] / total}
     report.update(mode='prospective_frozen_T-15_v1', target=500, first_review=300,
                   target_reached=len(rows)>=500, first_review_reached=len(rows)>=300)
     return report
+
+
+def phase_summary(counts):
+    complete = counts['captured'] + counts['statistics_only']
+    total = complete + counts['missed']
+    return dict(registered=total, coverage=complete / total if total else None,
+                **{k: counts[k] for k in ('captured', 'statistics_only', 'missed',
+                                          'interrupted', 'outside', 'open', 'upcoming')})

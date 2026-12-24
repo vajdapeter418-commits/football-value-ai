@@ -198,6 +198,12 @@ def trial_panel(db):
     st.write(f"Igazolt {info['confirmed']} · bizonytalan {info['uncertain']} · maradt {info['left']}/36")
     st.write(f"Most felhasználható {info['available']} · napi terhelés {info['daily']}/36")
     st.write(f"Mérkőzés {counts.get('detected',0)} · kész {counts.get('captured',0)} · kimaradt {counts.get('missed',0)}")
+    st.write(f"Csak statisztika {counts.get('statistics_only',0)} · megszakadt {counts.get('interrupted',0)}")
+    st.write(f"Időszakon kívül {counts.get('outside',0)} · eredményre vár {counts.get('pending_result',0)}")
+    ratio = counts.get('coverage')
+    st.write('Lefedettség', '—' if ratio is None else f'{ratio:.1%}')
+    if info['overrun']:
+        st.error('A szolgáltató a foglalásnál többet számolt fel.')
     st.write('Utolsó hiba',info['errors'][-1]['code'] if info['errors'] else '—')
     data = db.setting(KEY+':report')
     if data:

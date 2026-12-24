@@ -87,3 +87,39 @@ Adatbázis-kiesés alatt a helyi systemd napló is szükséges a hibák feltár�
 A jelentés csak a próbában automatikusan regisztrált, azonosított mintákat
 értékeli. A T-15 Brier, log loss és kalibráció leíró érték, az első tervezett
 felülvizsgálat 300, a cél 500 valódi lezárt meccs. A 24 óra technikai teszt.
+
+## Költség, munkazár és lefedettség
+
+A [v4 díjszabás](https://the-odds-api.com/liveapi/guides/v4/) alapján az
+engedélyezett oddslekérések felső határa a kért piacok száma szorozva a
+megkezdett tízes irodacsoportok számával. A próba egy totals piacot és
+legfeljebb tíz irodát kér. Ismeretlen útvonal, piac, költség vagy eltérő
+becslés esetén nincs fizetős küldés. Indulás előtt a tulajdonos ellenőrizze
+a szolgáltatónál az aktuális díjszabást. A napi és a teljes keret külön-külön
+36 kredit. Hiányzó, ismételt vagy hibás x-requests-last esetén a teljes
+foglalás bizonytalan terhelés marad.
+
+Előre nem jelezhető szolgáltatói díjváltozással szemben abszolút fogyasztási
+garancia nem adható. A válasz valódi terhelését a rendszer a törzs olvasása
+előtt könyveli. A foglalásnál magasabb díjjal együtt tartós vészleállítást
+ment. Például 35 után 2 kredit terhelésekor 37 igazolt kredit és 0 elkölthető
+kredit látszik. A korábbi terhelésből semmit nem vonunk le. A már elküldött
+kérést kapcsolatvesztéskor sem lehet visszavonni. Ha az elszámolás mentése
+meghiúsul, a korábban mentett foglalás marad érvényes.
+
+A két 900 másodperces munkazár 300 másodpercenként megújul. Minden megszerzés
+új, egyedi azonosítót kap. A megújítás, foglalás, küldés és mentés során a
+rendszer a tranzakciós záron belül ellenőrzi a tulajdonost és a lejáratot.
+A sikertelen megújítás letiltja a régi worker további munkáját. Összeomlás
+után a legutolsó megújítástól számított lejárat teszi lehetővé az átvételt.
+
+A JSON counts mezőjét jeleníti meg a mobilpanel. A próba kezdete beletartozik
+az időszakba, a vége már kívül esik. Az átfedés nélküli fázis outside.
+A rögzített fázis piaci oddsszal captured, nélküle statistics_only.
+A rögzítés nélkül lezárult ablak missed. A határidő vagy korai leállítás
+miatt be nem fejezhető, egyébként a próbát érintő fázis interrupted.
+A lefedettség a két rögzített kategória összege osztva ugyanezen összeg és
+a missed számának összegével. Üres nevezőnél nincs százalék. A még nyitott,
+későbbi, megszakadt és kívül eső ablakok külön látszanak. A pending_result
+az igazolt eredményre váró, legalább egy mintával rendelkező meccseket
+egyszer számolja. A modellértékelés továbbra is csak a T-15 mintát használja.

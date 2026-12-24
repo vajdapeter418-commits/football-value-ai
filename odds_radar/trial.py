@@ -1,9 +1,9 @@
 """One-shot control record shared by both Radar clients."""
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import json
 from uuid import uuid4
 
-from .budget import _get, _set
+from .budget import _get, _set, begin_write
 
 KEY = 'trial24'
 STOP = KEY + ':stop'
@@ -12,7 +12,7 @@ PREFIX = KEY + '/'
 
 def begin(store, clock, t5=False, *, synthetic=False):
     with store.connect() as db:
-        db.execute('BEGIN IMMEDIATE')
+        begin_write(db)
         if _get(db, KEY) or _get(db, STOP):
             raise ValueError('Trial already initialized or stopped')
         for name in ('provider', 'goal-worker'):
@@ -27,10 +27,15 @@ def begin(store, clock, t5=False, *, synthetic=False):
         return state
 
 
-def stop(store):
+def halt(db, at):
+    if not _get(db, STOP):
+        _set(db, STOP, at.isoformat())
+
+
+def stop(store, at=None):
     with store.connect() as db:
-        db.execute('BEGIN IMMEDIATE')
-        _set(db, STOP, '1')
+        begin_write(db)
+        halt(db, at or datetime.now(timezone.utc))
 
 
 def allowed(db, token, t):
@@ -40,14 +45,13 @@ def allowed(db, token, t):
     if not raw:
         return token is None
     state = json.loads(raw)
-    from datetime import datetime
     return (token == state['id'] and datetime.fromisoformat(state['start']) <= t
             < datetime.fromisoformat(state['end']))
 
 
 def record_attempt(store, token, paid, clock):
     with store.connect() as db:
-        db.execute('BEGIN IMMEDIATE')
+        begin_write(db)
         if not allowed(db, token, clock()):
             return False
         key = KEY + (':paid' if paid else ':free')

@@ -19,6 +19,8 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
+from odds_radar.budget import begin_write, owns_trial
+
 UTC = dt.timezone.utc
 BUD = ZoneInfo("Europe/Budapest")
 ROOT = pathlib.Path(__file__).resolve().parent
@@ -102,6 +104,7 @@ class Store:
 
     def meta(self, key, value):
         with self.connect() as db:
+            begin_write(db)
             db.execute("INSERT INTO meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                        (key, str(value)))
 
@@ -125,11 +128,13 @@ class Store:
             raise ValueError("Invalid credit estimate")
         day = t.astimezone(BUD).date().isoformat()
         with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
+            begin_write(db)
             from .trial import PREFIX, allowed
             if not allowed(db, trial_id, t):
                 return None
             if trial_id:
+                if not owns_trial():
+                    return None
                 total = db.execute("SELECT COALESCE(SUM(charged),0) AS n FROM usage WHERE scope LIKE ?",
                                    (PREFIX+'%',)).fetchone()['n']
                 if total + estimate > 36:
@@ -156,13 +161,12 @@ class Store:
 
     def finish(self, reservation, actual, status):
         with self.connect() as db:
-            if actual is None:
-                db.execute("UPDATE usage SET status=? WHERE id=?", (status, reservation))
-            else:
-                db.execute("UPDATE usage SET charged=?,status=? WHERE id=?", (max(0, actual), status, reservation))
+            begin_write(db)
+            settle_charge(db, reservation, actual, status, now())
 
     def attempt(self, scope, t):
         with self.connect() as db:
+            begin_write(db)
             db.execute("INSERT INTO attempts VALUES (?,?) ON CONFLICT(scope) DO UPDATE SET ts=excluded.ts",
                        (scope, iso(t)))
 
@@ -177,6 +181,7 @@ class Store:
         if not kickoff or not all(isinstance(v, str) and v for v in fields) or not fields[1].startswith("soccer_"):
             return False
         with self.connect() as db:
+            begin_write(db)
             db.execute("""INSERT INTO events VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
                  sport=excluded.sport, league=excluded.league, home=excluded.home,
                  away=excluded.away, kickoff=excluded.kickoff, seen=excluded.seen""",
@@ -198,6 +203,7 @@ class Store:
         rows = normalized_rows(event, captured, books, with_scope=True)
         count = 0
         with self.connect() as db:
+            begin_write(db)
             for *row, scope in rows:
                 inserted = db.execute("INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?) "
                                       "ON CONFLICT DO NOTHING RETURNING event_id", tuple(row)).fetchone()
@@ -307,6 +313,49 @@ def normalized_rows(event, captured, books, *, with_scope=False):
 class ProviderError(Exception):
     pass
 
+
+def settle_charge(db, reservation, actual, status, at):
+    """Commit overrun and STOP together. Never undo charges on later errors."""
+    from .trial import halt
+    row = db.execute("SELECT charged FROM usage WHERE id=? AND status='reserved'",
+                     (reservation,)).fetchone()
+    if not row:
+        return
+    if actual is None:
+        db.execute("UPDATE usage SET status=? WHERE id=?", (status, reservation))
+        return
+    if actual > row['charged']:
+        halt(db, at)
+        status = 'overrun'
+    db.execute("UPDATE usage SET charged=?,status=? WHERE id=?", (actual, status, reservation))
+
+
+def credit_bound(path, params):
+    """Known v4 routes only. Each market costs one unit per ten bookmakers."""
+    if path == 'sports/' or re.fullmatch(r'sports/\w+/events', path):
+        return 0
+    if not re.fullmatch(r'sports/\w+/(?:events/[a-zA-Z0-9_-]+/)?odds', path):
+        return None
+    if params.keys() - {'markets', 'bookmakers', 'eventIds', 'oddsFormat'}:
+        return None
+    markets, books = params.get('markets'), params.get('bookmakers')
+    if not isinstance(markets, str) or not isinstance(books, str):
+        return None
+    if set(markets.split(',')) - {'totals', 'alternate_totals', 'btts'}:
+        return None
+    if not all(re.fullmatch(r'[a-zA-Z0-9_-]+', book) for book in books.split(',')):
+        return None
+    return len(markets.split(',')) * math.ceil(len(books.split(',')) / 10)
+
+
+def response_cost(headers):
+    from .budget import _number
+    value = headers.get('x-requests-last')
+    if hasattr(headers, 'get_all') and len(headers.get_all('x-requests-last', [])) != 1:
+        return None
+    return int(value) if _number(value) else None
+
+
 class API:
     trial_id = None
 
@@ -315,6 +364,9 @@ class API:
         self.key, self.store, self.books, self.daily_limit = key, store, books, daily_limit
 
     def request(self, path, params, estimate=0):
+        params = dict(params)
+        if not params and path.endswith('/odds'):
+            params = dict(markets='totals', bookmakers=','.join(self.books))
         from odds_radar.budget import lease
         with lease(self.store, 'provider', self.clock, 90) as acquired:
             if not acquired:
@@ -323,9 +375,12 @@ class API:
             with self.store.connect() as db:
                 if not allowed(db, self.trial_id, self.clock()):
                     return None
-            if estimate and not self._ensure_budget(estimate):
+            bound = credit_bound(path, params)
+            if bound is None or type(estimate) is not int or estimate != bound:
                 return None
-            return self._request(path, params, estimate)
+            if bound and not self._ensure_budget(bound):
+                return None
+            return self._request(path, params, bound)
 
     def _ensure_budget(self, estimate):
         # Called under the shared provider lease. Do not recursively acquire it.
@@ -348,44 +403,57 @@ class API:
 
     def _request(self, path, params, estimate):
         from odds_radar.budget import observe
+        if type(estimate) is not int or estimate != credit_bound(path, params):
+            return None
+        accounting_clock = getattr(self, "accounting_clock", self.clock)
         reservation = None
         if estimate:
-            reservation = self.store.reserve(path, estimate, self.daily_limit, self.clock(), verified=True, trial_id=self.trial_id)
+            reserved_at = self.clock()
+            reservation = self.store.reserve(path, estimate, self.daily_limit, reserved_at,
+                                             verified=True, trial_id=self.trial_id)
             if reservation is None:
                 self.store.meta("state", "Napi vagy havi kreditkorlát, illetve hiányzó friss keretadat")
                 return None
         url = API_ROOT + path + "?" + urlencode({**params,"apiKey":self.key})
         request = Request(url, headers={"Accept":"application/json","User-Agent":"FootballOddsRadar/1.0"})
-        from .trial import allowed, record_attempt
+        from .trial import allowed, record_attempt, halt, PREFIX
         if self.trial_id and not record_attempt(self.store, self.trial_id, estimate, self.clock):
             return None
         try:
-            if self.trial_id:
-                # Serialize dispatch with STOP. Release before processing the body.
-                with self.store.connect() as db:
-                    db.execute("BEGIN IMMEDIATE")
-                    if not allowed(db, self.trial_id, self.clock()):
-                        return None
+            with self.store.connect() as db:
+                begin_write(db)
+                dispatch = self.clock()
+                if reservation and dispatch.astimezone(BUD).date() != reserved_at.astimezone(BUD).date():
+                    return None
+                if not allowed(db, self.trial_id, dispatch):
+                    return None
+                try:
                     response = urlopen(request, timeout=15)
-            else:
-                response = urlopen(request, timeout=15)
+                except HTTPError as exc:
+                    response = exc
+                headers = response.headers or {}
+                actual = response_cost(headers)
+                if reservation:
+                    settle_charge(db, reservation, actual,
+                                  'ok' if actual is not None else 'unconfirmed', accounting_clock())
+                elif actual:
+                    # Even a formerly free endpoint can change price.
+                    at = accounting_clock()
+                    scope = (PREFIX if self.trial_id else '') + path
+                    db.execute("INSERT INTO usage(day,scope,ts,charged,status) VALUES (?,?,?,?,?)",
+                               (at.astimezone(BUD).date().isoformat(), scope, iso(at), actual, 'overrun'))
+                    halt(db, at)
             with response as resp:
+                if isinstance(resp, HTTPError):
+                    raise resp
                 data = json.load(resp)
                 if path == "sports/" and not isinstance(data, list):
                     raise ValueError("Invalid sports list")
-                headers = resp.headers
-                actual = headers.get("x-requests-last")
-                if reservation:
-                    self.store.finish(reservation,int(actual) if actual and actual.isdigit() else None,
-                                      "ok" if actual and actual.isdigit() else "unconfirmed")
                 observe(self.store, headers, self.clock())
                 return data
         except HTTPError as exc:
-            value = (exc.headers or {}).get("x-requests-remaining")
-            if reservation and value and value.isdigit():
-                self.store.meta("remaining",value)
             if reservation:
-                self.store.finish(reservation,None,f"http_{exc.code}")
+                observe(self.store, headers, self.clock())
             # Never include URL, key, or response body in diagnostics.
             if exc.code in (401,403,429):
                 raise ProviderError(f"API HTTP {exc.code}: hozzáférés/kvóta vagy sebességkorlát") from None
@@ -393,7 +461,7 @@ class API:
         except (URLError,TimeoutError,ValueError,OSError) as exc:
             if self.trial_id and isinstance(getattr(exc, 'reason', exc), ssl.SSLError):
                 from .trial import stop
-                stop(self.store)
+                stop(self.store, accounting_clock())
             if reservation:
                 self.store.finish(reservation,None,"error")
             raise ProviderError("API hálózati vagy adatformátum-hiba") from None
@@ -430,7 +498,7 @@ class API:
         scope = "pilot:" + event["id"]
         # Reserve a shared attempt before network I/O; no duplicate query from a page rerun.
         with self.store.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
+            begin_write(db)
             row = db.execute("SELECT ts FROM attempts WHERE scope=?", (scope,)).fetchone()
             if row and (t-parse_time(row["ts"])).total_seconds() < interval:
                 return "wait", 0

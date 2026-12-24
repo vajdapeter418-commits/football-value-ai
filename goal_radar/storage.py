@@ -6,6 +6,7 @@ import json
 from datetime import timedelta
 
 from forecast_journal import canonical, digest, now, utc
+from odds_radar.budget import begin_write
 from .core import fixture, market_expired, match_key, text, validate_snapshot, windows
 
 SCHEMA = (
@@ -37,7 +38,7 @@ class SnapshotStore:
     def __init__(self, backend):
         self.backend = backend
         with backend.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
+            begin_write(db)
             for sql in SCHEMA:
                 db.execute(sql)
 
@@ -67,7 +68,7 @@ class SnapshotStore:
     def register(self, fx, *, include_t5=False, clock=now, automated=False):
         fx = fixture(fx)
         with self.backend.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
+            begin_write(db)
             previous, rows = self._verify(db, 'goal_radar_registry')
             registered = utc(clock())
             stages = windows(fx['kickoff'], include_t5)
@@ -98,7 +99,7 @@ class SnapshotStore:
     def explain_miss(self, fx, stage, reason, *, clock=now):
         fx = fixture(fx)
         with self.backend.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
+            begin_write(db)
             _, rows = self._verify(db, 'goal_radar_registry')
             plan = next((json.loads(r['payload']) for r in rows if r['fixture_key'] == identity(fx)), None)
             recorded = utc(clock())
@@ -121,7 +122,7 @@ class SnapshotStore:
         captured = utc(body['captured_at'])
         with self.backend.connect() as db:
             # PostgreSQL uses the existing shared advisory transaction lock.
-            db.execute('BEGIN IMMEDIATE')
+            begin_write(db)
             previous, rows = self._verify(db, 'goal_radar_snapshots')
             recorded = utc(clock())
             if body['dataset_kind'] == 'prospective':
@@ -181,7 +182,7 @@ class SnapshotStore:
         if not utc(fx['kickoff']) + timedelta(minutes=90) <= final <= recorded:
             raise ValueError('Még nem végleges vagy jövőbeli eredmény')
         with self.backend.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
+            begin_write(db)
             previous, rows = self._verify(db, 'goal_radar_results')
             _, predictions = self._verify(db, 'goal_radar_snapshots')
             related = [json.loads(r['payload']) for r in predictions

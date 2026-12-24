@@ -3,6 +3,52 @@ from contextlib import contextmanager
 from datetime import timedelta, timezone
 from uuid import uuid4
 import json
+from contextvars import ContextVar
+from threading import Event, Thread
+
+_claims = ContextVar('worker_claims', default=())
+
+
+class LeaseLost(RuntimeError):
+    pass
+
+
+def check_owner(db):
+    """Call under the same transaction lock as dispatch or mutation."""
+    for key, token, clock, lost in _claims.get():
+        row = json.loads(_get(db, key) or '{}')
+        if lost.is_set() or row.get('owner') != token or row['until'] <= clock().timestamp():
+            lost.set()
+            raise LeaseLost(key)
+
+
+def begin_write(db):
+    db.execute("BEGIN IMMEDIATE")
+    check_owner(db)
+
+
+def owns_trial():
+    return any(key == 'lease:trial-loop' for key, *_ in _claims.get())
+
+
+def renewal_interval(seconds):
+    return seconds / 3
+
+
+def _renew(store, claims, seconds, done):
+    key, token, clock, lost = claims[-1]
+    context = _claims.set(claims)
+    try:
+        while not done.wait(renewal_interval(seconds)):
+            with store.connect() as db:
+                begin_write(db)
+                if done.is_set():
+                    break
+                _set(db, key, json.dumps(dict(owner=token, until=clock().timestamp()+seconds)))
+    except Exception:
+        lost.set()
+    finally:
+        _claims.reset(context)
 
 
 def _set(db, key, value):
@@ -22,20 +68,32 @@ def lease(store, name, clock, seconds):
     token = uuid4().hex
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
+        check_owner(db)
         current = _get(db, key)
         t = clock()
         acquired = not current or json.loads(current)["until"] <= t.timestamp()
         if acquired:
             _set(db, key, json.dumps(dict(owner=token, until=t.timestamp()+seconds)))
+    if not acquired:
+        yield False
+        return
+    done = Event()
+    claims = _claims.get() + ((key, token, clock, Event()),)
+    context = _claims.set(claims)
+    heartbeat = Thread(target=_renew, args=(store, claims, seconds, done), daemon=True)
     try:
-        yield acquired
+        heartbeat.start()
+        yield True
     finally:
-        if acquired:
-            with store.connect() as db:
-                db.execute("BEGIN IMMEDIATE")
-                current = _get(db, key)
-                if current and json.loads(current)["owner"] == token:
-                    db.execute("DELETE FROM meta WHERE key=?", (key,))
+        done.set()
+        _claims.reset(context)
+        if heartbeat.ident is not None:
+            heartbeat.join()
+        with store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = _get(db, key)
+            if current and json.loads(current)["owner"] == token:
+                db.execute("DELETE FROM meta WHERE key=?", (key,))
 
 
 def _plan(db):
@@ -57,7 +115,12 @@ def observe(store, headers, t):
     """Never infer a new allowance from a lone remaining header."""
     used, left = (headers.get(k, '') for k in ('x-requests-used', 'x-requests-remaining'))
     with store.connect() as db:
-        db.execute("BEGIN IMMEDIATE")
+        try:
+            begin_write(db)
+        except LeaseLost as exc:
+            if exc.args != ("lease:provider",):
+                raise
+            return  # A late balance cannot supersede a newer provider response.
         if not (_number(used) and _number(left)):
             # An incomplete pair cannot renew the plan or increase spending power.
             prior = _get(db, "remaining")
