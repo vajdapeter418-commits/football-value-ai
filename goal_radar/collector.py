@@ -4,7 +4,7 @@ from datetime import timedelta
 import json
 
 from forecast_journal import canonical, digest, utc
-from odds_radar.budget import balance, lease
+from odds_radar.budget import balance, lease, begin_write
 from odds_radar.core import ProviderError, api_iso, day_bounds
 from .adapters import radar_quotes
 from .core import BUD, market_expired, match_key, snapshot, stage_open, windows
@@ -66,6 +66,8 @@ class Collector:
         key = 'gr:csv:'+url
         if refresh and self.due(url, 3600):
             try:
+                with self.db.connect() as db:
+                    begin_write(db)
                 raw = self.read_csv(url)
                 parsed = parse_csv(raw, fx, self.clock())
                 self.db.meta(key, canonical(parsed))
@@ -125,6 +127,10 @@ class Collector:
                     catalogue[key] = dict(fixture=fx, status=status)
                 except ERRORS:
                     continue
+        if getattr(self.api, 'trial_id', None):
+            observed = json.loads(self.db.setting('trial24:fixtures','{}'))
+            observed.update(catalogue)
+            self.db.meta('trial24:fixtures', canonical(observed))
         self.db.meta('gr:day:'+day, canonical(catalogue))
 
     def capture(self, sport, jobs):
@@ -205,6 +211,10 @@ class Collector:
                                 dataset_kind='prospective')
                 if not quotes:
                     body['market_absence'] = absence
+                if getattr(self.api, 'trial_id', None):
+                    body['trial_id'] = self.api.trial_id
+                    body['sample'] = ('synthetic' if json.loads(self.db.setting('trial24'))['synthetic']
+                                      else 'real')
                 self.log.save(body, clock=self.clock)
             except ERRORS:
                 self.db.meta('gr:reason:'+key, 'invalid_or_late_capture')
@@ -217,6 +227,9 @@ class Collector:
             day = t.astimezone(BUD).date().isoformat()
             self.db.meta('gr:error','')
             plans = self.log.registrations()
+            if getattr(self.api, 'trial_id', None):
+                start = utc(json.loads(self.db.setting('trial24'))['start'])
+                plans = [p for p in plans if utc(p['registered_at']) >= start]
             snapshots = self.log.snapshots()
             saved = {(identity(e['payload']['fixture']),e['payload']['stage']) for e in snapshots}
             settled = {identity(r['fixture']) for r in self.log.results()}

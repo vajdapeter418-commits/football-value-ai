@@ -1,0 +1,20 @@
+[Unit]
+Description=Goal Radar research trial (resume only)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=goalradar
+WorkingDirectory=/opt/goal-radar
+EnvironmentFile=/etc/goal-radar.env
+ExecStart=/opt/goal-radar/.venv/bin/python -m goal_radar.worker resume --live
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
