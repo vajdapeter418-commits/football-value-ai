@@ -95,6 +95,9 @@ class Offline(TestCase):
         self.assertEqual(self.store.used('2027-02-27'),4)
 
     def test_full_catalogue_day_with_shared_cap(self):
+        self.catalogue_day()
+
+    def catalogue_day(self):
         self.sports = tuple(SPORT_TO_LEAGUE)
         self.assertEqual(len(self.sports), 13)
         self.events = [dict(self.events[0], id=code, sport_key=key)
@@ -127,6 +130,88 @@ class Offline(TestCase):
         self.t = K + timedelta(hours=2)
         self.assertEqual(self.cycle()['evaluated'], 13)
         self.assertEqual(len(log.results()), 13)
+
+    def trial_api(self):
+        return core.API('synthetic',self.store,['a','b'],36,clock=lambda:self.t)
+
+    def test_trial_day(self):
+        from goal_radar.trial import tick, read, status
+        from odds_radar.trial import begin
+        state = begin(self.store,lambda:self.t,True,synthetic=True)
+
+        def cycle():
+            self.assertEqual(tick(self.trial_api(),self.csv,startup=True),'active')
+            return json.loads(self.store.setting('gr:heartbeat'))
+
+        self.cycle = cycle
+        self.catalogue_day()
+        self.t = START + timedelta(hours=24,seconds=-1)
+        self.assertEqual(read(self.store),state)
+        self.assertEqual(status(self.store,state,self.t)['seconds'],1)
+        self.assertEqual(self.store.used('2027-02-28'),0)
+        api = self.trial_api()
+        api.trial_id = state['id']
+        self.assertIsNone(api.request('sports/soccer_epl/odds',{},1))
+        self.assertEqual(len(self.paid),36)
+        self.t += timedelta(seconds=1)
+        with patch('odds_radar.core.urlopen',side_effect=AssertionError):
+            self.assertEqual(tick(api,self.csv),'finished')
+            self.assertIsNone(api.request('sports/',{}))
+            self.assertEqual(tick(api,self.csv),'finished')
+        report = json.loads(self.store.setting('trial24:report'))
+        self.assertEqual(report['sample'],'synthetic')
+        self.assertEqual(len(report['results']),13)
+        self.assertEqual(len(report['quote_age']),72)
+        self.assertEqual(report['status']['confirmed'],36)
+        self.assertEqual(report['status']['phase'],'expired')
+        self.assertGreater(report['status']['restarts'],0)
+        with self.assertRaises(ValueError):
+            begin(self.store,lambda:self.t)
+
+    def test_trial_tls_and_concurrent_start(self):
+        import ssl
+        from odds_radar.trial import begin, STOP
+
+        def claim(_):
+            try:
+                return begin(self.store,lambda:self.t,synthetic=True)
+            except ValueError:
+                return None
+
+        with ThreadPoolExecutor(2) as pool:
+            states = list(filter(None,pool.map(claim,range(2))))
+        self.assertEqual(len(states),1)
+        api = self.trial_api()
+        api.trial_id = states[0]['id']
+        with patch('odds_radar.core.urlopen',side_effect=ssl.SSLError):
+            with self.assertRaises(core.ProviderError):
+                api.request('sports/',{})
+        self.assertTrue(self.store.setting(STOP))
+
+    def test_trial_stop_and_fences(self):
+        from goal_radar.trial import tick
+        from odds_radar.trial import begin, stop
+        from psycopg import OperationalError
+        api = self.trial_api()
+        state = begin(self.store,api.clock,synthetic=True)
+        with lease(self.store,'trial-loop',api.clock,900):
+            self.assertEqual(tick(api,self.csv),'busy')
+        with patch('odds_radar.core.urlopen',side_effect=AssertionError):
+            self.assertIsNone(api.request('sports/',{}))
+            api.trial_id = state['id']
+            with patch.object(self.store,'connect',side_effect=OperationalError('verify-full')):
+                with self.assertRaises(OperationalError):
+                    api.request('sports/test/odds',{},1)
+        with patch('odds_radar.core.urlopen',side_effect=TimeoutError) as transport:
+            self.assertIsNone(api.request('sports/test/odds',{},1))
+            self.assertEqual(transport.call_count,1)
+            self.assertIn('/sports/?',transport.call_args.args[0].full_url)
+        stop(self.store)
+        self.store = core.Store(self.store.path)
+        with patch('odds_radar.core.urlopen',side_effect=AssertionError):
+            self.assertIsNone(api.request('sports/test/odds',{},1))
+            self.assertEqual(tick(self.trial_api(),self.csv),'finished')
+        self.assertTrue(json.loads(self.store.setting('trial24:report'))['status']['stopped'])
 
     def test_sqlite_restart_and_settle(self):
         self.full_day()

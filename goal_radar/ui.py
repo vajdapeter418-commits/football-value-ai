@@ -179,6 +179,32 @@ def report_ui(report):
     st.warning('Nincs igazolt modell-súly, küszöb vagy profit. Az offline minták nem számítanak prospektív teljesítésnek.')
 
 
+def trial_panel(db):
+    from .trial import read, status, KEY
+    st.subheader('24 órás kutatás')
+    state = read(db)
+    if not state:
+        st.caption('PostgreSQL elérhető · nincs előkészített próba')
+        return
+    info = status(db,state,datetime.now(timezone.utc))
+    counts = json.loads(db.setting(KEY+':counts','{}'))
+    st.caption('PostgreSQL elérhető · ' + ('Szintetikus' if state['synthetic'] else 'Valódi minta'))
+    labels = dict(starting='Indulásra vár', running='Működik', stale='Elmaradt jelzés',
+                  expired='Lejárt', stopped='Leállítva')
+    st.metric('Gyűjtő',labels[info['phase']])
+    st.write('Utolsó jelzés',info['heartbeat'] or '—')
+    st.write('Hátralévő idő',str(timedelta(seconds=int(info['seconds']))))
+    st.write('Vészleállítás', 'aktív' if info['stopped'] else 'inaktív')
+    st.write(f"Igazolt {info['confirmed']} · bizonytalan {info['uncertain']} · maradt {info['left']}/36")
+    st.write(f"Most felhasználható {info['available']} · napi terhelés {info['daily']}/36")
+    st.write(f"Mérkőzés {counts.get('detected',0)} · kész {counts.get('captured',0)} · kimaradt {counts.get('missed',0)}")
+    st.write('Utolsó hiba',info['errors'][-1]['code'] if info['errors'] else '—')
+    data = db.setting(KEY+':report')
+    if data:
+        st.download_button('Technikai zárójelentés',data,'goal-radar-24h.json','application/json')
+    st.button('Állapot frissítése')
+
+
 def run(*, preview=False):
     st.set_page_config(page_title='GOAL RADAR 3.0',page_icon='⚽',layout='centered')
     mobile_layout()
@@ -206,6 +232,7 @@ def run(*, preview=False):
                 try:
                     store=private_store(hashlib.sha256(url.encode()).hexdigest(),url,
                                         secret('ODDS_RADAR_DB_PATH') or 'data/odds_radar.sqlite3')
+                    trial_panel(store.backend)
                 except Exception:
                     st.error('A privát tároló nem érhető el. Titkos kapcsolatadatot nem jelenítünk meg.')
                     return

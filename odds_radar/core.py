@@ -9,6 +9,7 @@ import math
 import os
 import pathlib
 import re
+import ssl
 import sqlite3
 import threading
 import time
@@ -118,13 +119,22 @@ class Store:
         with self.connect() as db:
             return db.execute("SELECT COALESCE(SUM(charged),0) AS total FROM usage WHERE day=?", (day,)).fetchone()["total"]
 
-    def reserve(self, scope, estimate, daily_limit, t, *, verified=False):
+    def reserve(self, scope, estimate, daily_limit, t, *, verified=False, trial_id=None):
         from odds_radar.budget import balance as monthly_balance
         if type(estimate) is not int or estimate <= 0:
             raise ValueError("Invalid credit estimate")
         day = t.astimezone(BUD).date().isoformat()
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            from .trial import PREFIX, allowed
+            if not allowed(db, trial_id, t):
+                return None
+            if trial_id:
+                total = db.execute("SELECT COALESCE(SUM(charged),0) AS n FROM usage WHERE scope LIKE ?",
+                                   (PREFIX+'%',)).fetchone()['n']
+                if total + estimate > 36:
+                    return None
+                scope = PREFIX + scope
             used = db.execute("SELECT COALESCE(SUM(charged),0) AS total FROM usage WHERE day=?", (day,)).fetchone()["total"]
             month = monthly_balance(db, t)
             if (verified or db.execute("SELECT 1 FROM meta WHERE key='subscription'").fetchone()) and not month['fresh']:
@@ -298,6 +308,8 @@ class ProviderError(Exception):
     pass
 
 class API:
+    trial_id = None
+
     def __init__(self, key, store, books, daily_limit, *, clock=now):
         self.clock = clock
         self.key, self.store, self.books, self.daily_limit = key, store, books, daily_limit
@@ -307,6 +319,10 @@ class API:
         with lease(self.store, 'provider', self.clock, 90) as acquired:
             if not acquired:
                 return None
+            from .trial import allowed
+            with self.store.connect() as db:
+                if not allowed(db, self.trial_id, self.clock()):
+                    return None
             if estimate and not self._ensure_budget(estimate):
                 return None
             return self._request(path, params, estimate)
@@ -334,20 +350,34 @@ class API:
         from odds_radar.budget import observe
         reservation = None
         if estimate:
-            reservation = self.store.reserve(path, estimate, self.daily_limit, self.clock(), verified=True)
+            reservation = self.store.reserve(path, estimate, self.daily_limit, self.clock(), verified=True, trial_id=self.trial_id)
             if reservation is None:
                 self.store.meta("state", "Napi vagy havi kreditkorlát, illetve hiányzó friss keretadat")
                 return None
         url = API_ROOT + path + "?" + urlencode({**params,"apiKey":self.key})
+        request = Request(url, headers={"Accept":"application/json","User-Agent":"FootballOddsRadar/1.0"})
+        from .trial import allowed, record_attempt
+        if self.trial_id and not record_attempt(self.store, self.trial_id, estimate, self.clock):
+            return None
         try:
-            with urlopen(Request(url, headers={"Accept":"application/json","User-Agent":"FootballOddsRadar/1.0"}),timeout=15) as resp:
+            if self.trial_id:
+                # Serialize dispatch with STOP. Release before processing the body.
+                with self.store.connect() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    if not allowed(db, self.trial_id, self.clock()):
+                        return None
+                    response = urlopen(request, timeout=15)
+            else:
+                response = urlopen(request, timeout=15)
+            with response as resp:
                 data = json.load(resp)
                 if path == "sports/" and not isinstance(data, list):
                     raise ValueError("Invalid sports list")
                 headers = resp.headers
                 actual = headers.get("x-requests-last")
                 if reservation:
-                    self.store.finish(reservation,int(actual) if actual and actual.isdigit() else None,"ok")
+                    self.store.finish(reservation,int(actual) if actual and actual.isdigit() else None,
+                                      "ok" if actual and actual.isdigit() else "unconfirmed")
                 observe(self.store, headers, self.clock())
                 return data
         except HTTPError as exc:
@@ -360,7 +390,10 @@ class API:
             if exc.code in (401,403,429):
                 raise ProviderError(f"API HTTP {exc.code}: hozzáférés/kvóta vagy sebességkorlát") from None
             raise ProviderError(f"API HTTP {exc.code}") from None
-        except (URLError,TimeoutError,ValueError,OSError):
+        except (URLError,TimeoutError,ValueError,OSError) as exc:
+            if self.trial_id and isinstance(getattr(exc, 'reason', exc), ssl.SSLError):
+                from .trial import stop
+                stop(self.store)
             if reservation:
                 self.store.finish(reservation,None,"error")
             raise ProviderError("API hálózati vagy adatformátum-hiba") from None
